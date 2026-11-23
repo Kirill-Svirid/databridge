@@ -1,0 +1,28 @@
+package internals
+// foreign import sqlite3 "bin/sqlite3_wasm.o"
+
+
+// @(default_calling_convention = "c", link_prefix = "sqlite3_")
+// foreign sqlite3 {
+// 	libversion :: proc() -> cstring ---
+// 	open :: proc(filename: cstring, ppDb: ^rawptr) -> i32 ---
+// 	close :: proc(db: rawptr) -> i32 ---
+
+// 	exec :: proc(db: rawptr, sql: cstring, cb: rawptr, arg: rawptr, errmsg: ^cstring) -> i32 ---
+// 	errmsg :: proc(db: rawptr) -> cstring ---
+// 	free :: proc(ptr: rawptr) ---
+// 	open_v2 :: proc(filename: cstring, ppDb: ^rawptr, flags: i32, vfs: cstring) -> i32 ---
+// 	prepare_v2 :: proc(db: rawptr, sql: cstring, n: i32, stmt: ^rawptr, tail: ^cstring) -> i32 ---
+
+// 	step :: proc(stmt: rawptr) -> i32 ---
+// 	column_count :: proc(stmt: rawptr) -> i32 ---
+// 	column_text :: proc(stmt: rawptr, i: i32) -> ^u8 ---
+// 	column_bytes :: proc(stmt: rawptr, i: i32) -> i32 ---
+// 	deserialize :: proc(db: rawptr, zSchema: cstring, pData: ^u8, szDb: i64, szBuf: i64, mFlags: u32) -> i32 ---
+// 	finalize :: proc(stmt: rawptr) -> i32 ---
+// }
+
+// SQLITE_OK :: 0
+// SQLITE_ROW :: 100
+// SQLITE_DESERIALIZE_FREEONCLOSE :: 0x00000001
+// SQLITE_DESERIALIZE_READONLY :: 0x00000002
