@@ -1,57 +1,53 @@
+param(
+    [switch]$Debug,
+    [switch]$Objdump
+)
+
+function Invoke-Step {
+    param([string]$Name, [string]$Target, [scriptblock]$Action)
+    Write-Host "==> $Name : $Target" -ForegroundColor Cyan
+    & $Action
+    if ($LASTEXITCODE -ne 0) { throw "$Name failed (exit $LASTEXITCODE)" }
+}
+
 $ErrorActionPreference = "Stop"
 $Bin = "bin"
 $Src = "src"
 New-Item -ItemType Directory -Force -Path $Bin | Out-Null
 
+
+$mainObj = "$Bin\main.o"
+$sqliteObj = "$Bin\sqlite3_wasm.o"
 $outPath = "$Bin\sqlite_plugin.wasm"
+$dumpPath = "$Bin\dump.txt"
 
 $odinArgs = @(
     "-target:freestanding_wasm32"
-    "-o:speed"
     "-build-mode:obj"
-    "-out:$Bin\main.o"
+    "-out:$mainObj"
 )
+if ($Debug) {
+    $odinArgs += @("-o:none", "-debug")
+}
+else {
+    $odinArgs += "-o:speed"
+}
 
-& odin build $Src @odinArgs
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "Odin compile failed (exit $LASTEXITCODE)" -ForegroundColor Red
-    exit $LASTEXITCODE
-} 
+Invoke-Step "odin build" $mainObj { odin build $Src @odinArgs }
 
-
-$wasmExports = @(
-    "get_version"
-    "check_db"
-    "hello_world"
-)
 
 $wasmldArgs = @(
-    "--no-entry" 
-    "--export-table" 
+    "-o" , $outPath
+    "--no-entry"
+    "--export-table"
 )
+if (!$Debug) { $wasmldArgs += @("--strip-debug") }
 
 
-foreach ($e in $wasmExports) {
-    $wasmldArgs += "--export=$e"
-}
+Invoke-Step "wasm-ld" $outPath { wasm-ld $mainObj $sqliteObj @wasmldArgs }
 
-& wasm-ld "$Bin\main.o" "$Bin\sqlite3_wasm.o" "-o" $outPath @wasmldArgs
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "wasm-ld failed (exit $LASTEXITCODE)" -ForegroundColor Red
-    exit $LASTEXITCODE
-}
-else {
-    Write-Host "wasm-ld OK" -ForegroundColor Green
-}
-
-& wasm-objdump -x $outPath *> "$Bin\dump.txt"
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "wasm-objdump failed (exit $LASTEXITCODE)" -ForegroundColor Red
-    exit $LASTEXITCODE
-}
-else {
-    Write-Host "wasm objdump OK -> $Bin\dump.txt" -ForegroundColor Green
+if ($Objdump) {
+    Invoke-Step "wasm-objdump" $dumpPath { wasm-objdump -x $outPath *> $dumpPath }
 }
 
 Write-Host "Plugin build OK -> $outPath" -ForegroundColor Green
