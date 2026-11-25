@@ -1,5 +1,6 @@
 package internals
 
+// ---- libc supplements ----
 
 @(export)
 strchr :: proc "contextless" (s: cstring, c: int) -> rawptr {

@@ -4,7 +4,7 @@ import "base:runtime"
 import "core:c"
 import "core:mem"
 import "core:strings"
-import internals "src"
+import "intenals"
 
 foreign import typst_env "typst_env"
 
