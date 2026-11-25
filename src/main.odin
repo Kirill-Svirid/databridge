@@ -6,6 +6,8 @@ import "core:mem"
 import "core:strings"
 import "intenals"
 
+db_local :: #load("assets/sample.db3", []u8)
+
 foreign import typst_env "typst_env"
 
 @(default_calling_convention = "c")
@@ -23,10 +25,10 @@ send_str :: proc "contextless" (s: string) {
 init_sqlite :: proc "contextless" () -> bool {
     if !mem_state.initialized {
         if sqlite3_initialize() != SQLITE_OK {
-            send_str("Cannot be initialized")
+            trace_str("Cannot be initialized\n")
         }
         if sqlite3_vfs_register(&mem_vfs, 1) != SQLITE_OK {
-            send_str("VFS register failed")
+            trace_str("VFS register failed")
         }
         buf: [64]u8
         b := ([^]u8)(&buf[0])
@@ -87,38 +89,31 @@ hello_world :: proc "contextless" (arg_len: i32) -> i32 {
 
 
 @(export)
-check_db :: proc "contextless" (arg_len: i32) -> i32 {
+check_db :: proc "contextless" () -> i32 {
     trace_reset()
-    if arg_len <= 0 {trace_step("arg_len", c.int(arg_len)); trace_flush(); return 1}
 
-    buf := ([^]u8)(malloc(u32(arg_len)))
-    if buf == nil {trace_str("malloc"); trace_flush(); return 1}
-    wasm_minimal_protocol_write_args_to_buffer(rawptr(buf))
+    if !init_sqlite() {return 1}
 
-    if !init_sqlite() {trace_flush(); return 1}
-
-    mem_state.data = buf
-    mem_state.size = uint(arg_len)
+    mem_state.data = raw_data(db_local)
+    mem_state.size = uint(len(db_local))
 
     db: rawptr
     if rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem"); rc != SQLITE_OK {
-        trace_step("open_v2", rc); trace_flush(); return 1
+        trace_step("open_v2", rc); return 1
     }
     defer _ = sqlite3_close(db)
 
     stmt: rawptr
     if rc := sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table';", -1, &stmt, nil);
        rc != SQLITE_OK {
-        trace_step("prepare", rc); trace_flush(); return 1
+        trace_step("prepare", rc); return 1
     }
     defer _ = sqlite3_finalize(stmt)
 
     for {
         rc := sqlite3_step(stmt)
         if rc == SQLITE_DONE {break}
-        if rc != SQLITE_ROW {
-            trace_step("step", rc); trace_flush(); return 1
-        }
+        if rc != SQLITE_ROW {trace_step("step", rc); return 1}
         p := sqlite3_column_text(stmt, 0)
         n := sqlite3_column_bytes(stmt, 0)
         if p != nil && n > 0 {
@@ -164,11 +159,11 @@ check_db_v0 :: proc "contextless" (arg_len: i32) -> i32 {
             i: u32 = 0
             for mp[i] != 0 {i += 1}
             trace_str(" msg=")
-            pb := ([^]u8)(&err_buf[0])
+            pb := ([^]u8)(&trace_buf[0])
             for j in 0 ..< i {
-                if err_len >= 512 {break}
-                pb[err_len] = mp[j]
-                err_len += 1
+                if trace_len >= len(trace_buf) {break}
+                pb[trace_len] = mp[j]
+                trace_len += 1
             }
             sqlite3_close(db)
         }
@@ -181,39 +176,6 @@ check_db_v0 :: proc "contextless" (arg_len: i32) -> i32 {
     trace_str(";\n")
     trace_flush()
     return 0
-}
-
-append_str :: proc "contextless" (p: [^]u8, n: ^u32, cap: u32, s: string) {
-    for i in 0 ..< u32(len(s)) {
-        if n^ >= cap {return}
-        p[n^] = s[i]
-        n^ += 1
-    }
-}
-
-append_int :: proc "contextless" (p: [^]u8, n: ^u32, cap: u32, v: i64) {
-    v := v
-    if v < 0 {
-        if n^ < cap {p[n^] = '-'; n^ += 1}
-        v = -v
-    }
-    rev: [20]u8
-    i: u32 = 0
-    if v == 0 {
-        if n^ < cap {p[n^] = '0'; n^ += 1}
-        return
-    }
-    for v > 0 {
-        rev[i] = u8('0' + (v % 10))
-        v /= 10
-        i += 1
-    }
-    for i > 0 {
-        i -= 1
-        if n^ >= cap {return}
-        p[n^] = rev[i]
-        n^ += 1
-    }
 }
 
 

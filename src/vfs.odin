@@ -1,9 +1,22 @@
 package main
 
 import "core:c"
+import "core:mem"
 
 
 sqlite3_int64 :: c.longlong
+
+
+BLOCK_HEADER :: 8
+
+free_list: rawptr = nil
+
+
+static_heap: [32 * mem.Megabyte]u8
+heap_offset: uintptr = 0
+heap_base: uintptr = 0
+heap_ptr: uintptr = 0
+heap_end: uintptr = 0
 
 sqlite3_file :: struct {
     pMethods: ^sqlite3_io_methods,
@@ -124,8 +137,7 @@ init_vfs :: proc "contextless" () {
         xCurrentTime  = vfs_current_time,
         xGetLastError = vfs_get_last_error,
     }
-    trace_str("vfs init proc")
-    trace_str(";\n")
+    trace_str("vfs init proc\n")
 }
 
 
@@ -141,9 +153,9 @@ vfs_open :: proc "contextless" (
     m.base.pMethods = &mem_io_methods
     m.data = s.data
     m.size = s.size
-    trace_str("vfs_open size=")
+    trace_str("vfs_open: size=")
     trace_int(i64(s.size))
-    trace_str(";\n")
+    trace_str(" bytes\n")
     return SQLITE_OK
 
 }
@@ -162,7 +174,7 @@ vfs_full_pathname :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, n: c.
     src := ([^]u8)(rawptr(name))
     dst := ([^]u8)(rawptr(out))
     max := uint(n) - 1
-    i: uint = 0
+    i: uint
     for i < max && src[i] != 0 {
         dst[i] = src[i]
         i += 1
@@ -191,6 +203,49 @@ vfs_get_last_error :: proc "contextless" (vfs: ^sqlite3_vfs, n: c.int, out: cstr
 }
 
 
+heap_init :: proc "contextless" () {
+    if heap_base == 0 {
+        heap_base = uintptr(rawptr(&static_heap[0]))
+        heap_ptr = heap_base
+        heap_end = heap_base + uintptr(len(static_heap))
+    }
+}
+
+@(export)
+malloc :: proc "contextless" (size: u32) -> rawptr {
+    heap_init()
+    aligned := (uintptr(size) + 7) &~ 7
+    next := heap_ptr + aligned
+    if next > heap_end {
+        return nil
+    }
+    p := rawptr(heap_ptr)
+    heap_ptr = next
+    return p
+}
+
+@(export)
+free :: proc "contextless" (ptr: rawptr) {
+    // bump allocator: no-op
+}
+
+@(export)
+realloc :: proc "contextless" (ptr: rawptr, size: u32) -> rawptr {
+    if ptr == nil {return malloc(size)}
+    if size == 0 {return nil}
+
+    new_ptr := malloc(size)
+    if new_ptr == nil {return nil}
+
+    src := ([^]u8)(ptr)
+    dst := ([^]u8)(new_ptr)
+    for i: u32 = 0; i < size; i += 1 {
+        dst[i] = src[i]
+    }
+    return new_ptr
+}
+
+
 mem_close :: proc "contextless" (f: ^sqlite3_file) -> c.int {
     return SQLITE_OK
 }
@@ -214,13 +269,6 @@ mem_read :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: c.int, off: 
         for i in to_read ..< n {dst[i] = 0}
         return SQLITE_IOERR_SHORT_READ
     }
-    trace_str("read off=")
-    trace_int(i64(off))
-    trace_str("; amt=")
-    trace_int(i64(amt))
-    trace_str("; size=")
-    trace_int(i64(m.size))
-    trace_str(";\n")
     return SQLITE_OK
 }
 
