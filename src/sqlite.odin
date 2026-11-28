@@ -61,3 +61,50 @@ SQLITE_OPEN_FULLMUTEX :: 0x00010000
 SQLITE_OPEN_SHAREDCACHE :: 0x00020000
 SQLITE_OPEN_PRIVATECACHE :: 0x00040000
 SQLITE_OPEN_WAL :: 0x00080000
+
+
+@(export)
+sqlite3_os_init :: proc "contextless" () -> i32 {
+    trace_str("os_init; ")
+    init_vfs()
+    rc := sqlite3_vfs_register(&mem_vfs, 1)
+    if rc != SQLITE_OK {
+        trace_str("vfs_register rc=")
+        trace_int(i64(rc))
+    }
+    return rc
+}
+
+@(export)
+sqlite3_os_end :: proc "contextless" () -> i32 {return 0}
+
+init_sqlite :: proc "contextless" () -> (result: bool) {
+    if sqlite_mem_state.initialized {return true}
+    // if sqlite3_initialize() != SQLITE_OK {trace_str("init fail\n"); return false}
+    rc := sqlite3_initialize()
+    if rc != SQLITE_OK {
+        trace_str("initialize rc=")
+        trace_int(i64(rc))
+        trace_str("; ")
+        return false
+    }
+
+    if sqlite3_vfs_register(&mem_vfs, 1) != SQLITE_OK {trace_str("vfs register fail\n"); return false}
+    sqlite_mem_state.initialized = true
+    return true
+}
+
+sqlite_mem_state: MemState
+
+open_database :: proc "contextless" (data: [^]u8, size: int) -> (db: rawptr, result: bool) {
+    if !init_sqlite() {return}
+    sqlite_mem_state.data = data
+    sqlite_mem_state.size = size
+    rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
+    if rc != SQLITE_OK {
+        if db != nil {_ = sqlite3_close(db)}
+        return
+    }
+    sqlite_mem_state.initialized = true
+    return db, true
+}

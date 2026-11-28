@@ -4,7 +4,6 @@ import "base:runtime"
 import "core:c"
 import "core:fmt"
 import "core:mem"
-import vmem "core:mem/virtual"
 import "core:slice"
 import "core:strings"
 import "intenals"
@@ -26,65 +25,6 @@ send_str :: proc "contextless" (s: string) {
 }
 
 
-init_sqlite :: proc "contextless" () -> bool {
-    if !mem_state.initialized {
-        if sqlite3_initialize() != SQLITE_OK {
-            trace_str("Cannot be initialized\n")
-        }
-        if sqlite3_vfs_register(&mem_vfs, 1) != SQLITE_OK {
-            trace_str("VFS register failed")
-        }
-        buf: [64]u8
-        b := ([^]u8)(&buf[0])
-        n: u32 = 0
-        mem_state.initialized = true
-        return true
-    }
-    return false
-}
-
-open_database :: proc "contextless" (data: [^]u8, size: uint) -> rawptr {
-    if !init_sqlite() {
-        return nil
-    }
-    mem_state.data = data
-    mem_state.size = size
-
-    db: rawptr
-    rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
-    if rc != SQLITE_OK {
-        if db != nil {_ = sqlite3_close(db)}
-        return nil
-    }
-    return db
-}
-
-
-@(export)
-sqlite3_os_init :: proc "contextless" () -> c.int {
-    init_vfs()
-    if rc := sqlite3_vfs_register(&mem_vfs, 1); rc != SQLITE_OK {return rc}
-    return SQLITE_OK
-}
-
-@(export)
-sqlite3_os_end :: proc "contextless" () -> int {return 0}
-
-
-@(export)
-get_version :: proc() -> i32 {
-    version := sqlite3_libversion()
-    if version == nil {
-        return 1
-    }
-    send_str(string(version))
-    return 0
-}
-
-
-input_buf: [2 * 1024 * 1024]u8
-
-
 @(export)
 hello_world :: proc "contextless" (arg_len: i32) -> i32 {
     send_str("Hello world!")
@@ -101,6 +41,7 @@ check_db :: proc "contextless" () -> i32 {
     // arena: mem.Arena
     // mem.arena_init(&arena, backing)
     // arena_alloc := mem.arena_allocator(&arena)
+    heap_reset()
     context = runtime.default_context()
     buf: [4096]u8
     scratch_arena: mem.Arena
@@ -137,8 +78,8 @@ arena: mem.Arena
 db_extract_ids :: proc "contextless" () -> i32 {
     if !init_sqlite() {return 1}
     max_rows := 1000
-    mem_state.data = raw_data(db_local)
-    mem_state.size = uint(len(db_local))
+    // current_db_data = (db_local)
+    // current_db_size = len(db_local)
 
 
     context = runtime.default_context()
@@ -185,8 +126,8 @@ check_db_v1 :: proc "contextless" () -> i32 {
 
     if !init_sqlite() {return 1}
 
-    mem_state.data = raw_data(db_local)
-    mem_state.size = uint(len(db_local))
+    // mem_state.data = raw_data(db_local)
+    // mem_state.size = uint(len(db_local))
 
 
     context = runtime.default_context()
@@ -235,8 +176,8 @@ check_db_v0 :: proc "contextless" () -> i32 {
 
     if !init_sqlite() {return 1}
 
-    mem_state.data = raw_data(db_local)
-    mem_state.size = uint(len(db_local))
+    // mem_state.data = raw_data(db_local)
+    // mem_state.size = uint(len(db_local))
 
     db: rawptr
     if rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem"); rc != SQLITE_OK {
@@ -262,26 +203,24 @@ check_db_v0 :: proc "contextless" () -> i32 {
             trace_str("\n")
         }
     }
-    trace_str("heap used=")
-    trace_int(i64(heap_ptr - heap_base))
-    trace_str(" / ")
-    trace_int(i64(heap_end - heap_base))
-    trace_str("\n")
-    trace_str("Max uint32=")
-    trace_int(i64(max(u32)))
     trace_flush()
     return 0
 }
 
 @(export)
 call1 :: proc "contextless" () -> i32 {
-    if !init_sqlite() {
-        trace_str("err")
-        return 1}
-    db: rawptr
-    if rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem"); rc != SQLITE_OK {
-        trace_step("open_v2", rc); return 1
-    }
+
+    context = runtime.default_context()
+    mem.arena_init(&arena, arena_buf[:])
+    defer mem.arena_free_all(&arena)
+
+    context.allocator = mem.arena_allocator(&arena)
+    sb := strings.builder_make()
+    defer strings.builder_destroy(&sb)
+
+
+    if !init_sqlite() {return 1}
+    db, ok := open_database((raw_data(db_local)), len(db_local))
     defer _ = sqlite3_close(db)
 
     stmt: rawptr
@@ -289,27 +228,61 @@ call1 :: proc "contextless" () -> i32 {
         trace_step("prepare", rc); return 1
     }
     defer _ = sqlite3_finalize(stmt)
-    send_str("call1_db")
+    i := 0
+    for {
+        rc := sqlite3_step(stmt)
+        if rc == SQLITE_NOMEM {return 1}
+        if rc == SQLITE_DONE {break}
+        if rc != SQLITE_ROW {trace_step("step", rc); return 1}
+        track_id := sqlite3_column_int64(stmt, 0)
+
+        fmt.sbprintf(&sb, "%02v:%v\n", i, track_id)
+
+        i += 1
+    }
+    send_str(strings.to_string(sb))
+    // send_str("call1_db")
     return 0
 }
 
 @(export)
 call2 :: proc "contextless" () -> i32 {
-    if !init_sqlite() {
-        trace_str("err")
-        return 1}
-    db: rawptr
-    if rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem"); rc != SQLITE_OK {
-        trace_step("open_v2", rc); return 1
-    }
+    
+    context = runtime.default_context()
+    mem.arena_init(&arena, arena_buf[:])
+    defer mem.arena_free_all(&arena)
+    
+    context.allocator = mem.arena_allocator(&arena)
+    sb := strings.builder_make()
+    defer strings.builder_destroy(&sb)
+    
+    
+    if !init_sqlite() {return 1}
+    db, ok := open_database((raw_data(db_local)), len(db_local))
     defer _ = sqlite3_close(db)
 
     stmt: rawptr
-    if rc := sqlite3_prepare_v2(db, "select trackid from track limit 100;", -1, &stmt, nil); rc != SQLITE_OK {
+    if rc := sqlite3_prepare_v2(db, "select trackid from track limit 10;", -1, &stmt, nil); rc != SQLITE_OK {
         trace_step("prepare", rc); return 1
     }
     defer _ = sqlite3_finalize(stmt)
-    send_str("call2_db")
+
+
+    i := 0
+    for {
+        rc := sqlite3_step(stmt)
+        if rc == SQLITE_NOMEM {return 1}
+        if rc == SQLITE_DONE {break}
+        if rc != SQLITE_ROW {trace_step("step", rc); return 1}
+        track_id := sqlite3_column_int64(stmt, 0)
+
+        fmt.sbprintf(&sb, "%02v:%v\n", i, track_id)
+
+        i += 1
+    }
+    send_str(strings.to_string(sb))
+
+    // send_str("call2_db")
     return 0
 }
 

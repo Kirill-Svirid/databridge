@@ -4,14 +4,10 @@ import "core:c"
 import "core:mem"
 
 
-free_list: rawptr = nil
+current_db_data: []byte
+current_db_size: int
 
 
-static_heap: [32 * mem.Megabyte]u8
-heap_offset: uintptr = 0
-heap_base: uintptr = 0
-heap_ptr: uintptr = 0
-heap_end: uintptr = 0
 
 sqlite3_file :: struct {
     pMethods: ^sqlite3_io_methods,
@@ -70,7 +66,6 @@ sqlite3_vfs :: struct {
     xNextSystemCall:   proc "contextless" () -> i32,
 }
 
-
 mem_io_methods := sqlite3_io_methods {
     iVersion               = 1,
     xClose                 = mem_close,
@@ -90,27 +85,44 @@ mem_io_methods := sqlite3_io_methods {
 
 MemState :: struct {
     data:        [^]u8,
-    size:        uint,
+    size:        int,
     initialized: bool,
 }
-mem_state: MemState
+
 
 MemFile :: struct {
     base: sqlite3_file,
-    data: [^]u8,
-    size: uint,
+    data: [^]byte,
+    size: int,
+    pos:  int,
 }
-mem_vfs: sqlite3_vfs
-vfs_initialized: bool
 
+
+// mem_vfs := sqlite3_vfs {
+//     iVersion      = 1,
+//     szOsFile      = i32(size_of(MemFile)),
+//     mxPathname    = 256,
+//     zName         = "mem",
+//     xOpen         = vfs_open,
+//     xDelete       = vfs_delete,
+//     xAccess       = vfs_access,
+//     xFullPathname = vfs_full_pathname,
+//     xRandomness   = vfs_randomness,
+//     xSleep        = vfs_sleep,
+//     xCurrentTime  = vfs_current_time,
+//     xGetLastError = vfs_get_last_error,
+// }
+
+mem_vfs:sqlite3_vfs
+vfs_initialized:bool
 init_vfs :: proc "contextless" () {
     if !vfs_initialized {
-        mem_vfs = sqlite3_vfs {
+        mem_vfs = sqlite3_vfs{
             iVersion      = 1,
             szOsFile      = i32(size_of(MemFile)),
             mxPathname    = 256,
             zName         = "mem",
-            pAppData      = &mem_state,
+            pAppData      = &sqlite_mem_state,
             xOpen         = vfs_open,
             xDelete       = vfs_delete,
             xAccess       = vfs_access,
@@ -122,7 +134,6 @@ init_vfs :: proc "contextless" () {
         }
         vfs_initialized = true
     }
-    trace_str("vfs init proc\n")
 }
 
 
@@ -133,22 +144,15 @@ vfs_open :: proc "contextless" (
     flags: i32,
     out_flags: ^i32,
 ) -> i32 {
-    m := (^MemFile)(file)
     s := (^MemState)(vfs.pAppData)
-    m.base.pMethods = &mem_io_methods
-    m.data = s.data
-    m.size = s.size
-    trace_str("vfs_open: size=")
-    trace_int(i64(s.size))
-    trace_str(" bytes\n")
+    f := (^MemFile)(file)
+    f.base.pMethods = &mem_io_methods
+    f.data = sqlite_mem_state.data
+    f.size = sqlite_mem_state.size
     return SQLITE_OK
-
 }
 
-
-vfs_delete :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, sync: i32) -> i32 {
-    return SQLITE_READONLY
-}
+vfs_delete :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, sync: i32) -> i32 {return SQLITE_READONLY}
 
 vfs_access :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, flags: i32, out: ^i32) -> i32 {
     out^ = 1
@@ -174,9 +178,7 @@ vfs_randomness :: proc "contextless" (vfs: ^sqlite3_vfs, n: i32, out: cstring) -
     return n
 }
 
-vfs_sleep :: proc "contextless" (vfs: ^sqlite3_vfs, us: i32) -> i32 {
-    return SQLITE_OK
-}
+vfs_sleep :: proc "contextless" (vfs: ^sqlite3_vfs, us: i32) -> i32 {return SQLITE_OK}
 
 vfs_current_time :: proc "contextless" (vfs: ^sqlite3_vfs, out: ^c.double) -> i32 {
     out^ = 2440587.5
@@ -187,56 +189,69 @@ vfs_get_last_error :: proc "contextless" (vfs: ^sqlite3_vfs, n: i32, out: cstrin
     return 0
 }
 
+heap: [8 * mem.Megabyte]byte
+heap_offset: uintptr = 0
+heap_initialized :bool
 
 heap_init :: proc "contextless" () {
-    if heap_base == 0 {
-        heap_base = uintptr(rawptr(&static_heap[0]))
-        heap_ptr = heap_base
-        heap_end = heap_base + uintptr(len(static_heap))
+    if !heap_initialized {
+        heap_offset = 0
+        heap_initialized = true
     }
 }
+
+heap_reset :: proc "contextless" () {
+    heap_offset = 0
+    reset_sqlite_heap()
+}
+
+// @(export)
+// malloc :: proc "contextless" (size: u32) -> rawptr {
+//     heap_init()
+//     aligned := (uintptr(size) + 7) &~ 7
+//     if heap_offset + aligned > uintptr(len(heap)) {return nil}
+//     p := rawptr(&heap[heap_offset])
+//     heap_offset += aligned
+//     return p
+// }
 
 @(export)
 malloc :: proc "contextless" (size: u32) -> rawptr {
     heap_init()
     aligned := (uintptr(size) + 7) &~ 7
-    next := heap_ptr + aligned
-    if next > heap_end {
+    if aligned > uintptr(len(heap)) - heap_offset {
+        trace_str("malloc nil")
         return nil
     }
-    p := rawptr(heap_ptr)
-    heap_ptr = next
+    p := rawptr(&heap[heap_offset])
+    heap_offset += aligned
     return p
 }
 
 @(export)
-free :: proc "contextless" (ptr: rawptr) {}     // bump allocator: no-op
+free :: proc "contextless" (ptr: rawptr) {}     // bump allocator: no-op, reset via reset_sqlite_heap
 
 @(export)
 realloc :: proc "contextless" (ptr: rawptr, size: u32) -> rawptr {
     if ptr == nil {return malloc(size)}
-    if size == 0 {return nil}
-
     new_ptr := malloc(size)
-    if new_ptr == nil {return nil}
-
-    src := ([^]u8)(ptr)
-    dst := ([^]u8)(new_ptr)
-    for i: u32 = 0; i < size; i += 1 {
-        dst[i] = src[i]
+    if new_ptr != nil && ptr != nil {
+        src := ([^]u8)(ptr)
+        dst := ([^]u8)(new_ptr)
+        for i in 0 ..< size {
+            dst[i] = src[i]
+        }
     }
     return new_ptr
 }
 
-
-mem_close :: proc "contextless" (f: ^sqlite3_file) -> i32 {
-    return SQLITE_OK
-}
+@(export)
+reset_sqlite_heap :: proc "contextless" () {heap_offset = 0}
 
 mem_read :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, off: i64) -> i32 {
     m := (^MemFile)(f)
-    o := uint(off)
-    n := uint(amt)
+    o := int(off)
+    n := int(amt)
     dst := ([^]u8)(buf)
 
     if o >= m.size {
@@ -255,17 +270,16 @@ mem_read :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, off: i6
     return SQLITE_OK
 }
 
+mem_close :: proc "contextless" (f: ^sqlite3_file) -> i32 {return SQLITE_OK}
+
+
 mem_write :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, off: i64) -> i32 {
     return SQLITE_READONLY
 }
 
-mem_truncate :: proc "contextless" (f: ^sqlite3_file, size: i64) -> i32 {
-    return SQLITE_READONLY
-}
+mem_truncate :: proc "contextless" (f: ^sqlite3_file, size: i64) -> i32 {return SQLITE_READONLY}
 
-mem_sync :: proc "contextless" (f: ^sqlite3_file, flags: i32) -> i32 {
-    return SQLITE_OK
-}
+mem_sync :: proc "contextless" (f: ^sqlite3_file, flags: i32) -> i32 {return SQLITE_OK}
 
 mem_file_size :: proc "contextless" (f: ^sqlite3_file, out: ^i64) -> i32 {
     m := (^MemFile)(f)
@@ -273,27 +287,17 @@ mem_file_size :: proc "contextless" (f: ^sqlite3_file, out: ^i64) -> i32 {
     return SQLITE_OK
 }
 
-mem_lock :: proc "contextless" (f: ^sqlite3_file, level: i32) -> i32 {
-    return SQLITE_OK
-}
+mem_lock :: proc "contextless" (f: ^sqlite3_file, level: i32) -> i32 {return SQLITE_OK}
 
-mem_unlock :: proc "contextless" (f: ^sqlite3_file, level: i32) -> i32 {
-    return SQLITE_OK
-}
+mem_unlock :: proc "contextless" (f: ^sqlite3_file, level: i32) -> i32 {return SQLITE_OK}
 
 mem_check_reserved_lock :: proc "contextless" (f: ^sqlite3_file, out: ^i32) -> i32 {
     out^ = 0
     return SQLITE_OK
 }
 
-mem_file_control :: proc "contextless" (f: ^sqlite3_file, op: i32, arg: rawptr) -> i32 {
-    return SQLITE_NOTFOUND
-}
+mem_file_control :: proc "contextless" (f: ^sqlite3_file, op: i32, arg: rawptr) -> i32 {return SQLITE_NOTFOUND}
 
-mem_sector_size :: proc "contextless" (f: ^sqlite3_file) -> i32 {
-    return 4096
-}
+mem_sector_size :: proc "contextless" (f: ^sqlite3_file) -> i32 {return 4096}
 
-mem_device_characteristics :: proc "contextless" (f: ^sqlite3_file) -> i32 {
-    return SQLITE_IOCAP_IMMUTABLE
-}
+mem_device_characteristics :: proc "contextless" (f: ^sqlite3_file) -> i32 {return SQLITE_IOCAP_IMMUTABLE}
