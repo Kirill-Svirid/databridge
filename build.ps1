@@ -1,6 +1,8 @@
 param(
     [switch]$Debug,
-    [switch]$Objdump
+    [switch]$Objdump,
+    [switch]$Serve,
+    [int]$Port = 8000
 )
 
 function Invoke-Step {
@@ -14,7 +16,6 @@ $ErrorActionPreference = "Stop"
 $Bin = "bin"
 $Src = "src"
 New-Item -ItemType Directory -Force -Path $Bin | Out-Null
-
 
 $mainObj = "$Bin\main.o"
 $sqliteObj = "$Bin\sqlite3_wasm.o"
@@ -35,14 +36,14 @@ else {
 
 Invoke-Step "odin build" $mainObj { odin build $Src @odinArgs }
 
-
 $wasmldArgs = @(
-    "-o" , $outPath
+    "-o", $outPath
     "--no-entry"
     "--export-table"
 )
-if (!$Debug) { $wasmldArgs += @("--strip-debug") }
-
+if (!$Debug) {
+    $wasmldArgs += "--strip-debug"
+}
 
 Invoke-Step "wasm-ld" $outPath { wasm-ld $mainObj $sqliteObj @wasmldArgs }
 
@@ -50,4 +51,11 @@ if ($Objdump) {
     Invoke-Step "wasm-objdump" $dumpPath { wasm-objdump -x $outPath *> $dumpPath }
 }
 
-Write-Host "Plugin build OK -> $outPath" -ForegroundColor Green
+if ($Serve) {
+
+    Set-Content -Path "$Bin\index.html" -Value $html -Encoding UTF8
+
+    Write-Host "Serving $Bin at http://localhost:$Port" -ForegroundColor Green
+    Write-Host "Open http://localhost:$Port/index.html and F12 for DevTools" -ForegroundColor Green
+    & python -m http.server $Port -d $Bin
+}
