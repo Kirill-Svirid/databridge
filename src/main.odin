@@ -70,8 +70,47 @@ check_db :: proc "contextless" () -> i32 {
     return 0
 }
 
-arena_buf: [mem.Megabyte]byte
+arena_buf: [2 * mem.Megabyte]byte
 arena: mem.Arena
+
+
+// For now we will treat column types as strict and skip rows if type mismatches column
+@(export)
+db_query :: proc "contextless" (arg_len: i32) -> i32 {
+
+    context = runtime.default_context()
+    mem.arena_init(&arena, arena_buf[:])
+    defer mem.arena_free_all(&arena)
+
+    context.allocator = mem.arena_allocator(&arena)
+    sb := strings.builder_make()
+    defer strings.builder_destroy(&sb)
+
+    query_buf: [256]byte
+    wasm_minimal_protocol_write_args_to_buffer(raw_data(query_buf[:]))
+    query_cstr := cstring(raw_data(query_buf[:]))
+
+    if !init_sqlite() {return 1}
+    db, ok := open_database((raw_data(db_local)), len(db_local))
+    defer _ = sqlite3_close(db)
+
+    stmt: rawptr
+    if rc := sqlite3_prepare_v2(db, query_cstr, -1, &stmt, nil); rc != SQLITE_OK {
+        trace_step("prepare", rc); return 1
+    }
+    defer _ = sqlite3_finalize(stmt)
+    sqlite3_step(stmt)
+    column_count := sqlite3_column_count(stmt)
+    for j: i32 = 0; j < column_count; j += 1 {
+        column_type := sqlite3_column_type(stmt, j)
+        column_name := string(cstring(sqlite3_column_name(stmt, j)))
+        fmt.sbprintf(&sb, "%v (%v)\n", (column_name),column_type)
+        // if j < column_count - 1 {strings.write_byte(&sb, '|')} else {strings.write_byte(&sb, '\n')}
+    }
+
+    send_str(strings.to_string(sb))
+    return 0
+}
 
 
 @(export)
@@ -119,6 +158,7 @@ db_extract_ids :: proc "contextless" () -> i32 {
     wasm_minimal_protocol_send_result_to_host((&results[0]), i32(len(results)) * size_of(results[0]))
     return 0
 }
+
 
 @(export)
 check_db_v1 :: proc "contextless" () -> i32 {
@@ -247,16 +287,16 @@ call1 :: proc "contextless" () -> i32 {
 
 @(export)
 call2 :: proc "contextless" () -> i32 {
-    
+
     context = runtime.default_context()
     mem.arena_init(&arena, arena_buf[:])
     defer mem.arena_free_all(&arena)
-    
+
     context.allocator = mem.arena_allocator(&arena)
     sb := strings.builder_make()
     defer strings.builder_destroy(&sb)
-    
-    
+
+
     if !init_sqlite() {return 1}
     db, ok := open_database((raw_data(db_local)), len(db_local))
     defer _ = sqlite3_close(db)
