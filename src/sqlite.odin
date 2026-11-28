@@ -5,29 +5,47 @@ foreign import sqlite3 "bin/sqlite3_wasm.o"
 
 @(default_calling_convention = "c")
 foreign sqlite3 {
+    // ---- library ----
     sqlite3_initialize :: proc() -> i32 ---
     sqlite3_libversion :: proc() -> cstring ---
-    sqlite3_open :: proc(filename: cstring, ppDb: ^rawptr) -> i32 ---
-    sqlite3_close :: proc(db: rawptr) -> i32 ---
-
-
     sqlite3_vfs_register :: proc(vfs: ^sqlite3_vfs, make_default: i32) -> i32 ---
-
-    sqlite3_exec :: proc(db: rawptr, sql: cstring, cb: rawptr, arg: rawptr, errmsg: ^cstring) -> i32 ---
-    sqlite3_errmsg :: proc(db: rawptr) -> cstring ---
     sqlite3_free :: proc(ptr: rawptr) ---
+
+    // ---- connection ----
+    sqlite3_open :: proc(filename: cstring, ppDb: ^rawptr) -> i32 ---
     sqlite3_open_v2 :: proc(filename: cstring, ppDb: ^rawptr, flags: i32, vfs: cstring) -> i32 ---
+    sqlite3_close :: proc(db: rawptr) -> i32 ---
+    sqlite3_errmsg :: proc(db: rawptr) -> cstring ---
+
+    // ---- one-shot execution ----
+    sqlite3_exec :: proc(db: rawptr, sql: cstring, cb: rawptr, arg: rawptr, errmsg: ^cstring) -> i32 ---
+
+    // ---- statement lifecycle ----
     sqlite3_prepare_v2 :: proc(db: rawptr, sql: cstring, n: i32, stmt: ^rawptr, tail: ^cstring) -> i32 ---
+    sqlite3_step :: proc(stmt: rawptr) -> i32 ---
+    sqlite3_finalize :: proc(stmt: rawptr) -> i32 ---
 
+    // ---- result schema ----
+    sqlite3_column_count :: proc(stmt: rawptr) -> i32 ---
+    sqlite3_column_name :: proc(stmt: rawptr, col: i32) -> ^byte ---
+    sqlite3_column_decltype :: proc(stmt: rawptr, col: i32) -> cstring ---
+    sqlite3_column_database_name :: proc(stmt: rawptr, col: i32) -> cstring ---
+    sqlite3_column_table_name :: proc(stmt: rawptr, col: i32) -> cstring ---
+    sqlite3_column_origin_name :: proc(stmt: rawptr, col: i32) -> cstring ---
 
-    sqlite3_column_int64 :: proc(sqlite3_stmt: rawptr, iCol: i32) -> i64 ---
-    sqlite3_step :: proc(sqlite3_stmt: rawptr) -> i32 ---
-    sqlite3_column_count :: proc(sqlite3_stmt: rawptr) -> i32 ---
-    sqlite3_column_text :: proc(sqlite3_stmt: rawptr, iCol: i32) -> ^u8 ---
-    sqlite3_column_bytes :: proc(sqlite3_stmt: rawptr, iCol: i32) -> i32 ---
-    sqlite3_deserialize :: proc(db: rawptr, zSchema: cstring, pData: ^u8, szDb: i64, szBuf: i64, mFlags: u32) -> i32 ---
-    sqlite3_finalize :: proc(sqlite3_stmt: rawptr) -> i32 ---
+    // ---- result values ----
+    sqlite3_column_type :: proc(stmt: rawptr, col: i32) -> SQLITE_DTYPE ---
+    sqlite3_column_int64 :: proc(stmt: rawptr, col: i32) -> i64 ---
+    sqlite3_column_double :: proc(stmt: rawptr, col: i32) -> f64 ---
+    sqlite3_column_text :: proc(stmt: rawptr, col: i32) -> ^byte ---
+    sqlite3_column_blob :: proc(stmt: rawptr, col: i32) -> rawptr ---
+    sqlite3_column_bytes :: proc(stmt: rawptr, col: i32) -> i32 ---
+
+    // ---- in-memory mount ----
+    sqlite3_deserialize :: proc(db: rawptr, zSchema: cstring, pData: ^byte, szDb: i64, szBuf: i64, mFlags: u32) -> i32 ---
 }
+
+
 
 SQLITE_OK :: 0
 SQLITE_ROW :: 100
@@ -63,6 +81,15 @@ SQLITE_OPEN_PRIVATECACHE :: 0x00040000
 SQLITE_OPEN_WAL :: 0x00080000
 
 
+SQLITE_DTYPE :: enum i32 {
+    INTEGER = 1,
+    FLOAT   = 2,
+    TEXT    = 3,
+    BLOB    = 4,
+    NULL    = 5,
+}
+
+
 @(export)
 sqlite3_os_init :: proc "contextless" () -> i32 {
     trace_str("os_init; ")
@@ -96,7 +123,7 @@ init_sqlite :: proc "contextless" () -> (result: bool) {
 
 sqlite_mem_state: MemState
 
-open_database :: proc "contextless" (data: [^]u8, size: int) -> (db: rawptr, result: bool) {
+open_database :: proc "contextless" (data: [^]byte, size: int) -> (db: rawptr, result: bool) {
     if !init_sqlite() {return}
     sqlite_mem_state.data = data
     sqlite_mem_state.size = size
