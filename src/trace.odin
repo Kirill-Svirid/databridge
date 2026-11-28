@@ -4,7 +4,7 @@ import "core:mem"
 import "core:c"
 
 
-trace_buf: [64*mem.Megabyte]u8
+trace_buf: [8*mem.Megabyte]u8
 trace_len: int = 0
 
 trace_reset :: proc "contextless" () {

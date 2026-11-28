@@ -4,8 +4,6 @@ import "core:c"
 import "core:mem"
 
 
-BLOCK_HEADER :: 8
-
 free_list: rawptr = nil
 
 
@@ -18,7 +16,6 @@ heap_end: uintptr = 0
 sqlite3_file :: struct {
     pMethods: ^sqlite3_io_methods,
 }
-
 
 sqlite3_io_methods :: struct {
     iVersion:               i32,
@@ -74,14 +71,6 @@ sqlite3_vfs :: struct {
 }
 
 
-MemFile :: struct {
-    base: sqlite3_file,
-    data: [^]u8,
-    size: uint,
-}
-
-
-@(private = "file")
 mem_io_methods := sqlite3_io_methods {
     iVersion               = 1,
     xClose                 = mem_close,
@@ -106,23 +95,32 @@ MemState :: struct {
 }
 mem_state: MemState
 
+MemFile :: struct {
+    base: sqlite3_file,
+    data: [^]u8,
+    size: uint,
+}
 mem_vfs: sqlite3_vfs
+vfs_initialized: bool
 
 init_vfs :: proc "contextless" () {
-    mem_vfs = sqlite3_vfs {
-        iVersion      = 1,
-        szOsFile      = i32(size_of(MemFile)),
-        mxPathname    = 256,
-        zName         = "mem",
-        pAppData      = &mem_state,
-        xOpen         = vfs_open,
-        xDelete       = vfs_delete,
-        xAccess       = vfs_access,
-        xFullPathname = vfs_full_pathname,
-        xRandomness   = vfs_randomness,
-        xSleep        = vfs_sleep,
-        xCurrentTime  = vfs_current_time,
-        xGetLastError = vfs_get_last_error,
+    if !vfs_initialized {
+        mem_vfs = sqlite3_vfs {
+            iVersion      = 1,
+            szOsFile      = i32(size_of(MemFile)),
+            mxPathname    = 256,
+            zName         = "mem",
+            pAppData      = &mem_state,
+            xOpen         = vfs_open,
+            xDelete       = vfs_delete,
+            xAccess       = vfs_access,
+            xFullPathname = vfs_full_pathname,
+            xRandomness   = vfs_randomness,
+            xSleep        = vfs_sleep,
+            xCurrentTime  = vfs_current_time,
+            xGetLastError = vfs_get_last_error,
+        }
+        vfs_initialized = true
     }
     trace_str("vfs init proc\n")
 }
@@ -212,9 +210,7 @@ malloc :: proc "contextless" (size: u32) -> rawptr {
 }
 
 @(export)
-free :: proc "contextless" (ptr: rawptr) {
-    // bump allocator: no-op
-}
+free :: proc "contextless" (ptr: rawptr) {}     // bump allocator: no-op
 
 @(export)
 realloc :: proc "contextless" (ptr: rawptr, size: u32) -> rawptr {

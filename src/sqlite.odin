@@ -1,6 +1,5 @@
 package main
 
-import "core:c"
 foreign import sqlite3 "bin/sqlite3_wasm.o"
 
 
@@ -21,13 +20,13 @@ foreign sqlite3 {
     sqlite3_prepare_v2 :: proc(db: rawptr, sql: cstring, n: i32, stmt: ^rawptr, tail: ^cstring) -> i32 ---
 
 
-    sqlite3_column_int64 :: proc(stmt: rawptr, i: i32) -> i64 ---
-    sqlite3_step :: proc(stmt: rawptr) -> i32 ---
-    sqlite3_column_count :: proc(stmt: rawptr) -> i32 ---
-    sqlite3_column_text :: proc(stmt: rawptr, i: i32) -> ^u8 ---
-    sqlite3_column_bytes :: proc(stmt: rawptr, i: i32) -> i32 ---
+    sqlite3_column_int64 :: proc(sqlite3_stmt: rawptr, iCol: i32) -> i64 ---
+    sqlite3_step :: proc(sqlite3_stmt: rawptr) -> i32 ---
+    sqlite3_column_count :: proc(sqlite3_stmt: rawptr) -> i32 ---
+    sqlite3_column_text :: proc(sqlite3_stmt: rawptr, iCol: i32) -> ^u8 ---
+    sqlite3_column_bytes :: proc(sqlite3_stmt: rawptr, iCol: i32) -> i32 ---
     sqlite3_deserialize :: proc(db: rawptr, zSchema: cstring, pData: ^u8, szDb: i64, szBuf: i64, mFlags: u32) -> i32 ---
-    sqlite3_finalize :: proc(stmt: rawptr) -> i32 ---
+    sqlite3_finalize :: proc(sqlite3_stmt: rawptr) -> i32 ---
 }
 
 SQLITE_OK :: 0

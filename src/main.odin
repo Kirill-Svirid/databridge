@@ -136,7 +136,7 @@ arena: mem.Arena
 @(export)
 db_extract_ids :: proc "contextless" () -> i32 {
     if !init_sqlite() {return 1}
-
+    max_rows := 1000
     mem_state.data = raw_data(db_local)
     mem_state.size = uint(len(db_local))
 
@@ -146,6 +146,7 @@ db_extract_ids :: proc "contextless" () -> i32 {
     defer mem.arena_free_all(&arena)
 
     context.allocator = mem.arena_allocator(&arena)
+    results := make([dynamic]i64, len = 0, cap = max_rows)
     sb := strings.builder_make()
     defer strings.builder_destroy(&sb)
 
@@ -160,21 +161,21 @@ db_extract_ids :: proc "contextless" () -> i32 {
         trace_step("prepare", rc); return 1
     }
     defer _ = sqlite3_finalize(stmt)
+
     coloumn_count := sqlite3_column_count(stmt)
-    results := make([dynamic]i64, 1000)
-    i := 0
-    for {
+    for i := 0; i < max_rows; i += 1 {
         rc := sqlite3_step(stmt)
         if rc == SQLITE_DONE {break}
         if rc != SQLITE_ROW {trace_step("step", rc); return 1}
         track_id := sqlite3_column_int64(stmt, 0)
         append(&results, track_id)
-        i += 1
     }
     for e, i in results {
         fmt.sbprintf(&sb, "%02v:%v\n", i, e)
     }
-    send_str(strings.to_string(sb))
+    // send_str(strings.to_string(sb))
+    // send_str("db_extract_ids")
+    wasm_minimal_protocol_send_result_to_host((&results[0]), i32(len(results)) * size_of(results[0]))
     return 0
 }
 
@@ -203,7 +204,7 @@ check_db_v1 :: proc "contextless" () -> i32 {
     defer _ = sqlite3_close(db)
 
     stmt: rawptr
-    if rc := sqlite3_prepare_v2(db, "select trackid, name from track limit 100;", -1, &stmt, nil); rc != SQLITE_OK {
+    if rc := sqlite3_prepare_v2(db, "select trackid from track limit 100;", -1, &stmt, nil); rc != SQLITE_OK {
         trace_step("prepare", rc); return 1
     }
     defer _ = sqlite3_finalize(stmt)
@@ -215,9 +216,10 @@ check_db_v1 :: proc "contextless" () -> i32 {
         if rc != SQLITE_ROW {trace_step("step", rc); return 1}
         track_id := sqlite3_column_int64(stmt, 0)
 
-        ptr := sqlite3_column_text(stmt, 1)
-        length := sqlite3_column_bytes(stmt, 1)
-        fmt.sbprintf(&sb, "%02v:%v, %s\n", i, track_id, slice.from_ptr(ptr, int(length)))
+        // ptr := sqlite3_column_text(stmt, 1)
+        // length := sqlite3_column_bytes(stmt, 1)
+        // fmt.sbprintf(&sb, "%02v:%v, %s\n", i, track_id, slice.from_ptr(ptr, int(length)))
+        fmt.sbprintf(&sb, "%02v:%v\n", i, track_id)
 
         i += 1
     }
@@ -271,5 +273,44 @@ check_db_v0 :: proc "contextless" () -> i32 {
     return 0
 }
 
+@(export)
+call1 :: proc "contextless" () -> i32 {
+    if !init_sqlite() {
+        trace_str("err")
+        return 1}
+    db: rawptr
+    if rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem"); rc != SQLITE_OK {
+        trace_step("open_v2", rc); return 1
+    }
+    defer _ = sqlite3_close(db)
+
+    stmt: rawptr
+    if rc := sqlite3_prepare_v2(db, "select trackid from track limit 100;", -1, &stmt, nil); rc != SQLITE_OK {
+        trace_step("prepare", rc); return 1
+    }
+    defer _ = sqlite3_finalize(stmt)
+    send_str("call1_db")
+    return 0
+}
+
+@(export)
+call2 :: proc "contextless" () -> i32 {
+    if !init_sqlite() {
+        trace_str("err")
+        return 1}
+    db: rawptr
+    if rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem"); rc != SQLITE_OK {
+        trace_step("open_v2", rc); return 1
+    }
+    defer _ = sqlite3_close(db)
+
+    stmt: rawptr
+    if rc := sqlite3_prepare_v2(db, "select trackid from track limit 100;", -1, &stmt, nil); rc != SQLITE_OK {
+        trace_step("prepare", rc); return 1
+    }
+    defer _ = sqlite3_finalize(stmt)
+    send_str("call2_db")
+    return 0
+}
 
 main :: proc() {}
