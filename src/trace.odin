@@ -1,32 +1,55 @@
 package main
 
+import "core:mem"
 import "core:c"
 
 
-trace_buf: [1024*8]u8
-trace_len: u32 = 0
+trace_buf: [64*mem.Megabyte]u8
+trace_len: int = 0
 
 trace_reset :: proc "contextless" () {
     trace_len = 0
 }
 
-trace_bytes :: proc "contextless" (p: [^]u8, n: u32) {
-	pb := ([^]u8)(&trace_buf[0])
-	for j in 0 ..< n {
-		if trace_len >= len(trace_buf) { return }
-		pb[trace_len] = p[j]
-		trace_len += 1
-	}
-}
-
-trace_str :: proc "contextless" (s: string) {
-    p := ([^]u8)(&trace_buf[0])
-    i: u32
-    for i in 0 ..< u32(len(s)) {
-        if trace_len >= len(trace_buf) {return}
-        p[trace_len] = s[i]
+trace_overflow_marker :: proc "contextless" () {
+    pb := ([^]u8)(&trace_buf[0])
+    marker := "...[overflow]"
+    // back off so the marker fits
+    need := len(marker)
+    if trace_len + need > len(trace_buf) {
+        trace_len = len(trace_buf) - need
+        if trace_len < 0 {trace_len = 0}
+    }
+    for i in 0 ..< len(marker) {
+        pb[trace_len] = marker[i]
         trace_len += 1
     }
+}
+
+trace_bytes :: proc "contextless" (p: [^]u8, n: u32) -> bool {
+    n_int := int(n)
+    if trace_len + n_int > len(trace_buf) {
+        return false
+    }
+    pb := ([^]u8)(&trace_buf[0])
+    for j in 0 ..< n_int {
+        pb[trace_len] = p[j]
+        trace_len += 1
+    }
+    return true
+}
+
+trace_str :: proc "contextless" (s: string) -> bool {
+    if trace_len + len(s) > len(trace_buf) {
+        trace_overflow_marker()
+        return false
+    }
+    pb := ([^]u8)(&trace_buf[0])
+    for i in 0 ..< len(s) {
+        pb[trace_len] = s[i]
+        trace_len += 1
+    }
+    return true
 }
 
 trace_int :: proc "contextless" (v: i64) {

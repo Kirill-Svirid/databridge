@@ -2,11 +2,15 @@ package main
 
 import "base:runtime"
 import "core:c"
+import "core:fmt"
 import "core:mem"
+import vmem "core:mem/virtual"
+import "core:slice"
 import "core:strings"
 import "intenals"
 
-db_local :: #load("assets/sample.db3", []u8)
+
+db_local :: #load("assets/sample.db3", []byte)
 
 foreign import typst_env "typst_env"
 
@@ -18,7 +22,7 @@ foreign typst_env {
 
 
 send_str :: proc "contextless" (s: string) {
-    wasm_minimal_protocol_send_result_to_host(rawptr(raw_data(transmute([]u8)s)), i32(len(s)))
+    wasm_minimal_protocol_send_result_to_host(rawptr(raw_data(transmute([]byte)s)), i32(len(s)))
 }
 
 
@@ -90,6 +94,141 @@ hello_world :: proc "contextless" (arg_len: i32) -> i32 {
 
 @(export)
 check_db :: proc "contextless" () -> i32 {
+    // context = runtime.default_context()
+    // backing := make([]byte, 64 * mem.Kilobyte)
+    // defer delete(backing)
+
+    // arena: mem.Arena
+    // mem.arena_init(&arena, backing)
+    // arena_alloc := mem.arena_allocator(&arena)
+    context = runtime.default_context()
+    buf: [4096]u8
+    scratch_arena: mem.Arena
+    scratch_ctx: runtime.Context
+    mem.arena_init(&scratch_arena, buf[:])
+    scratch_ctx = runtime.default_context()
+    scratch_ctx.allocator = mem.arena_allocator(&scratch_arena)
+
+    // scratch_arena:mem.Arena
+    // mem.arena_init(&scratch_arena, scratch_buf[:])
+    // scratch_ctx = runtime.default_context()
+    sb := strings.builder_make(allocator = scratch_ctx.allocator)
+    defer strings.builder_destroy(&sb)
+    // if !init_sqlite() {return 1}
+
+    // fmt.sbprintfln(&sb, "heap used=%v/%v\n", heap_ptr - heap_base, heap_end - heap_base)
+    // s := fmt.bprintf(buf[:], "Value: %v", 25)
+    strings.write_string(&sb, "Hello, ")
+    strings.write_string(&sb, "Odin!")
+    strings.write_int(&sb, 25)
+    s := strings.to_string(sb)
+    // send_str(s)
+    send_str(strings.to_string(sb))
+    // wasm_minimal_protocol_send_result_to_host(rawptr(&buf), i32(len(buf)))
+
+    return 0
+}
+
+arena_buf: [mem.Megabyte]byte
+arena: mem.Arena
+
+
+@(export)
+db_extract_ids :: proc "contextless" () -> i32 {
+    if !init_sqlite() {return 1}
+
+    mem_state.data = raw_data(db_local)
+    mem_state.size = uint(len(db_local))
+
+
+    context = runtime.default_context()
+    mem.arena_init(&arena, arena_buf[:])
+    defer mem.arena_free_all(&arena)
+
+    context.allocator = mem.arena_allocator(&arena)
+    sb := strings.builder_make()
+    defer strings.builder_destroy(&sb)
+
+    db: rawptr
+    if rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem"); rc != SQLITE_OK {
+        trace_step("open_v2", rc); return 1
+    }
+    defer _ = sqlite3_close(db)
+
+    stmt: rawptr
+    if rc := sqlite3_prepare_v2(db, "select trackid from track limit 100;", -1, &stmt, nil); rc != SQLITE_OK {
+        trace_step("prepare", rc); return 1
+    }
+    defer _ = sqlite3_finalize(stmt)
+    coloumn_count := sqlite3_column_count(stmt)
+    results := make([dynamic]i64, 1000)
+    i := 0
+    for {
+        rc := sqlite3_step(stmt)
+        if rc == SQLITE_DONE {break}
+        if rc != SQLITE_ROW {trace_step("step", rc); return 1}
+        track_id := sqlite3_column_int64(stmt, 0)
+        append(&results, track_id)
+        i += 1
+    }
+    for e, i in results {
+        fmt.sbprintf(&sb, "%02v:%v\n", i, e)
+    }
+    send_str(strings.to_string(sb))
+    return 0
+}
+
+@(export)
+check_db_v1 :: proc "contextless" () -> i32 {
+    trace_reset()
+
+    if !init_sqlite() {return 1}
+
+    mem_state.data = raw_data(db_local)
+    mem_state.size = uint(len(db_local))
+
+
+    context = runtime.default_context()
+    mem.arena_init(&arena, arena_buf[:])
+    defer mem.arena_free_all(&arena)
+
+    context.allocator = mem.arena_allocator(&arena)
+    sb := strings.builder_make()
+    defer strings.builder_destroy(&sb)
+
+    db: rawptr
+    if rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem"); rc != SQLITE_OK {
+        trace_step("open_v2", rc); return 1
+    }
+    defer _ = sqlite3_close(db)
+
+    stmt: rawptr
+    if rc := sqlite3_prepare_v2(db, "select trackid, name from track limit 100;", -1, &stmt, nil); rc != SQLITE_OK {
+        trace_step("prepare", rc); return 1
+    }
+    defer _ = sqlite3_finalize(stmt)
+    i := 0
+    for {
+        rc := sqlite3_step(stmt)
+        if rc == SQLITE_NOMEM {return 1}
+        if rc == SQLITE_DONE {break}
+        if rc != SQLITE_ROW {trace_step("step", rc); return 1}
+        track_id := sqlite3_column_int64(stmt, 0)
+
+        ptr := sqlite3_column_text(stmt, 1)
+        length := sqlite3_column_bytes(stmt, 1)
+        fmt.sbprintf(&sb, "%02v:%v, %s\n", i, track_id, slice.from_ptr(ptr, int(length)))
+
+        i += 1
+    }
+    send_str(strings.to_string(sb))
+    // send_str("check_db_v1")
+    return 0
+}
+
+
+@(export)
+check_db_v0 :: proc "contextless" () -> i32 {
     trace_reset()
 
     if !init_sqlite() {return 1}
@@ -104,76 +243,30 @@ check_db :: proc "contextless" () -> i32 {
     defer _ = sqlite3_close(db)
 
     stmt: rawptr
-    if rc := sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table';", -1, &stmt, nil);
-       rc != SQLITE_OK {
+    if rc := sqlite3_prepare_v2(db, "select name from track limit 100;", -1, &stmt, nil); rc != SQLITE_OK {
         trace_step("prepare", rc); return 1
     }
     defer _ = sqlite3_finalize(stmt)
 
     for {
         rc := sqlite3_step(stmt)
+        if rc == SQLITE_NOMEM {return 1}
         if rc == SQLITE_DONE {break}
         if rc != SQLITE_ROW {trace_step("step", rc); return 1}
         p := sqlite3_column_text(stmt, 0)
         n := sqlite3_column_bytes(stmt, 0)
         if p != nil && n > 0 {
-            trace_bytes(([^]u8)(p), u32(n))
+            if !trace_bytes(([^]u8)(p), u32(n)) {return 1}
+            trace_str("\n")
         }
-        trace_str("\n")
     }
-    trace_flush()
-    return 0
-}
-
-
-@(export)
-check_db_v0 :: proc "contextless" (arg_len: i32) -> i32 {
-    if arg_len <= 0 {
-        trace_step("arg_len", c.int(arg_len))
-        trace_flush()
-        return 1
-    }
-
-    p := ([^]u8)(malloc(u32(arg_len)))
-    if p == nil {
-        trace_str("malloc failed")
-        trace_flush()
-        return 1
-    }
-    wasm_minimal_protocol_write_args_to_buffer(rawptr(p))
-
-    if !init_sqlite() {
-        trace_flush()
-        return 1
-    }
-
-    mem_state.data = p
-    mem_state.size = uint(arg_len)
-
-    db: rawptr
-    if rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem"); rc != SQLITE_OK {
-        trace_step("open_v2", rc)
-        if db != nil {
-            msg := sqlite3_errmsg(db)
-            mp := ([^]u8)(rawptr(msg))
-            i: u32 = 0
-            for mp[i] != 0 {i += 1}
-            trace_str(" msg=")
-            pb := ([^]u8)(&trace_buf[0])
-            for j in 0 ..< i {
-                if trace_len >= len(trace_buf) {break}
-                pb[trace_len] = mp[j]
-                trace_len += 1
-            }
-            sqlite3_close(db)
-        }
-        trace_flush()
-        return 1
-    }
-
-    sqlite3_close(db)
-    trace_str("close ok")
-    trace_str(";\n")
+    trace_str("heap used=")
+    trace_int(i64(heap_ptr - heap_base))
+    trace_str(" / ")
+    trace_int(i64(heap_end - heap_base))
+    trace_str("\n")
+    trace_str("Max uint32=")
+    trace_int(i64(max(u32)))
     trace_flush()
     return 0
 }
