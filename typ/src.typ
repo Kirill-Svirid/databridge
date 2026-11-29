@@ -68,12 +68,10 @@
     }
     data.at(col) = column
   }
-  // return data
 
   return (
     row_count: hdr.row_count,
     column_count: hdr.column_count,
-    // columns: columns,
     data: data,
   )
 }
