@@ -98,21 +98,6 @@ MemFile :: struct {
 }
 
 
-// mem_vfs := sqlite3_vfs {
-//     iVersion      = 1,
-//     szOsFile      = i32(size_of(MemFile)),
-//     mxPathname    = 256,
-//     zName         = "mem",
-//     xOpen         = vfs_open,
-//     xDelete       = vfs_delete,
-//     xAccess       = vfs_access,
-//     xFullPathname = vfs_full_pathname,
-//     xRandomness   = vfs_randomness,
-//     xSleep        = vfs_sleep,
-//     xCurrentTime  = vfs_current_time,
-//     xGetLastError = vfs_get_last_error,
-// }
-
 mem_vfs:sqlite3_vfs
 vfs_initialized:bool
 init_vfs :: proc "contextless" () {
@@ -204,16 +189,6 @@ heap_reset :: proc "contextless" () {
     heap_offset = 0
     reset_sqlite_heap()
 }
-
-// @(export)
-// malloc :: proc "contextless" (size: u32) -> rawptr {
-//     heap_init()
-//     aligned := (uintptr(size) + 7) &~ 7
-//     if heap_offset + aligned > uintptr(len(heap)) {return nil}
-//     p := rawptr(&heap[heap_offset])
-//     heap_offset += aligned
-//     return p
-// }
 
 @(export)
 malloc :: proc "contextless" (size: u32) -> rawptr {
