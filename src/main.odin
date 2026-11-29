@@ -1,12 +1,12 @@
 package main
 
 import "base:runtime"
-import "core:c"
 import "core:fmt"
 import "core:mem"
 import "core:slice"
 import "core:strings"
 import "intenals"
+
 
 
 db_local :: #load("assets/sample.db3", []byte)
@@ -42,18 +42,16 @@ hello_world :: proc "contextless" (arg_len: i32) -> i32 {
 SQL_BLOB :: struct {
     offset, len: int,
 }
-SQL_STRING :: distinct SQL_BLOB
+SQL_TEXT :: distinct SQL_BLOB
 SQL_INTEGER :: i64
 SQL_FLOAT :: f64
 
-SQLITE_VALUE :: struct {
-    column, row: int,
-    value: union {
-        SQL_INTEGER,
-        SQL_FLOAT,
-        SQL_BLOB,
-        SQL_STRING,
-    },
+
+SQLITE_VALUE :: union {
+    SQL_INTEGER,
+    SQL_FLOAT,
+    SQL_TEXT,
+    SQL_BLOB,
 }
 
 HEADER_KIND :: enum {
@@ -66,7 +64,7 @@ HEADER_KIND :: enum {
 HEADER :: struct {
     kind: HEADER_KIND,
     column_count, row_count: int,
-    columns_section_idx: int,
+    column_section_idx: int,
     value_section_idx: int,
     data_section_idx: int,
 }
@@ -109,12 +107,12 @@ check_db :: proc "contextless" () -> i32 {
     return 0
 }
 
-arena_buf: [8 * mem.Megabyte]byte
-temp_buf: [1 * mem.Megabyte]byte
+arena_buf: [0.5 * mem.Megabyte]byte
+temp_buf: [10 * mem.Kilobyte]byte
 
 
 @(export)
-get_column_names :: proc "contextless" (arg_len: i32) -> i32 {
+query :: proc "contextless" (query_len: i32) -> i32 {
     context = runtime.default_context()
     result_arena, temp_arena: mem.Arena
 
@@ -144,43 +142,64 @@ get_column_names :: proc "contextless" (arg_len: i32) -> i32 {
         trace_step("prepare", rc); return 1
     }
     defer _ = sqlite3_finalize(stmt)
-    MAX_ROWS :: 1024
+    MAX_ROWS :: 8
     column_count := sqlite3_column_count(stmt)
 
     hdr, _ := new(HEADER)
-    column_names := make([]SQL_STRING, column_count)
-    data := make([]byte, mem.Kilobyte)
+    column_names := make([]SQL_TEXT, column_count)
+    values := make([]SQLITE_VALUE, column_count * MAX_ROWS * size_of(SQLITE_VALUE))
+    sb := strings.builder_make(0, len(result_arena.data) - result_arena.offset)
 
     hdr.kind = .table
     hdr.column_count = int(column_count)
-    hdr.columns_section_idx = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
-    hdr.data_section_idx = int(uintptr(rawptr(raw_data(data[:]))) - uintptr(rawptr(hdr)))
+    hdr.column_section_idx = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
+    hdr.value_section_idx = int(uintptr(rawptr(raw_data(values[:]))) - uintptr(rawptr(hdr)))
+    hdr.data_section_idx = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(hdr)))
 
-    sb := strings.builder_from_bytes(data[:])
-    sqlite3_step(stmt)
-    i: int
     for j: i32 = 0; j < column_count; j += 1 {
         column_name := string(cstring(sqlite3_column_name(stmt, j)))
-        // len := int(sqlite3_column_bytes(stmt, j))
         write_offset := strings.builder_len(sb)
-        n := strings.write_string(&sb, column_name)
-        // n := strings.write_string(&sb, "test")
-        // fmt.sbprint(&sb,"%v",column_name)
-        // n := strings.write_bytes(&sb, slice.from_ptr(column_name, len))
+        bytes_written := strings.write_string(&sb, column_name)
 
         column_names[j] = {
             offset = write_offset + hdr.data_section_idx,
-            len = n,
+            len = bytes_written,
         }
     }
+
+    i: i32
+    for sqlite3_step(stmt) == SQLITE_ROW {
+        for j: i32 = 0; j < column_count; j += 1 {
+            value: SQLITE_VALUE
+            switch value_type := sqlite3_column_type(stmt, j); value_type {
+            case .INTEGER:
+                value = SQL_INTEGER(sqlite3_column_int64(stmt, j))
+            case .FLOAT:
+                value = SQL_FLOAT(sqlite3_column_double(stmt, j))
+            case .TEXT:
+                str := string(cstring(sqlite3_column_text(stmt, j)))
+                write_offset := strings.builder_len(sb)
+                bytes_written := strings.write_string(&sb, str)
+                value = SQL_TEXT({offset = write_offset + hdr.data_section_idx, len = bytes_written})
+            case .BLOB:
+                bytes := transmute(^byte)sqlite3_column_blob(stmt, j)
+                len := sqlite3_column_bytes(stmt, j)
+                write_offset := strings.builder_len(sb)
+                bytes_written := strings.write_bytes(&sb, slice.from_ptr(bytes, int(len)))
+                value = SQL_BLOB({offset = write_offset + hdr.data_section_idx, len = bytes_written})
+            case .NULL:
+            }
+            values[i * column_count + j] = value
+        }
+        i += 1
+        if i == MAX_ROWS do break
+    }
+    hdr.row_count = int(i)
     wasm_protocol_send_arena(result_arena)
     return 0
 }
 
 
-// For now we treat column types as strict (by types of first row)
-// We skip rows if type mismatch happens
-// We aggregate values into output buffer with some kind of map to do type conversion later
 @(export)
 db_test_query :: proc "contextless" (arg_len: i32) -> i32 {
     arena: mem.Arena
