@@ -20,17 +20,56 @@ foreign typst_env {
 }
 
 
-send_str :: proc "contextless" (s: string) {
+wasm_protocol_send_str :: proc "contextless" (s: string) {
     wasm_minimal_protocol_send_result_to_host(rawptr(raw_data(transmute([]byte)s)), i32(len(s)))
 }
 
+wasm_protocol_send_bytes :: proc "contextless" (data: []byte) {
+    wasm_minimal_protocol_send_result_to_host(rawptr(raw_data(data)), i32(len(data)))
+}
+
+wasm_protocol_send_arena :: proc "contextless" (a: mem.Arena) {
+    wasm_minimal_protocol_send_result_to_host(rawptr(raw_data(a.data)), i32(a.offset))
+}
 
 @(export)
 hello_world :: proc "contextless" (arg_len: i32) -> i32 {
-    send_str("Hello world!")
+    wasm_protocol_send_str("Hello world!")
     return 0
 }
 
+
+SQL_BLOB :: struct {
+    offset, len: int,
+}
+SQL_STRING :: distinct SQL_BLOB
+SQL_INTEGER :: i64
+SQL_FLOAT :: f64
+
+SQLITE_VALUE :: struct {
+    column, row: int,
+    value: union {
+        SQL_INTEGER,
+        SQL_FLOAT,
+        SQL_BLOB,
+        SQL_STRING,
+    },
+}
+
+HEADER_KIND :: enum {
+    error,
+    table,
+    str,
+    array,
+}
+
+HEADER :: struct {
+    kind: HEADER_KIND,
+    column_count, row_count: int,
+    columns_section_idx: int,
+    value_section_idx: int,
+    data_section_idx: int,
+}
 
 @(export)
 check_db :: proc "contextless" () -> i32 {
@@ -64,25 +103,93 @@ check_db :: proc "contextless" () -> i32 {
     strings.write_int(&sb, 25)
     s := strings.to_string(sb)
     // send_str(s)
-    send_str(strings.to_string(sb))
+    wasm_protocol_send_str(strings.to_string(sb))
     // wasm_minimal_protocol_send_result_to_host(rawptr(&buf), i32(len(buf)))
 
     return 0
 }
 
-arena_buf: [2 * mem.Megabyte]byte
-arena: mem.Arena
+arena_buf: [8 * mem.Megabyte]byte
+temp_buf: [1 * mem.Megabyte]byte
 
 
-// For now we will treat column types as strict and skip rows if type mismatches column
 @(export)
-db_query :: proc "contextless" (arg_len: i32) -> i32 {
+get_column_names :: proc "contextless" (arg_len: i32) -> i32 {
+    context = runtime.default_context()
+    result_arena, temp_arena: mem.Arena
+
+    mem.arena_init(&result_arena, arena_buf[:])
+    mem.arena_init(&temp_arena, temp_buf[:])
+    defer mem.arena_free_all(&result_arena)
+    context.temp_allocator = mem.arena_allocator(&temp_arena)
+    context.allocator = mem.arena_allocator(&result_arena)
+
+
+    query_buf := make([]byte, 1024, context.temp_allocator)
+    wasm_minimal_protocol_write_args_to_buffer(raw_data(query_buf[:]))
+    query := cstring(raw_data(query_buf[:]))
+
+
+    if !init_sqlite() {return 1}
+    db, ok := open_database((raw_data(db_local)), len(db_local))
+    defer _ = sqlite3_close(db)
+
+    err_msg, err_str: string
+
+    // Return proper error here
+    stmt: rawptr
+    if rc := sqlite3_prepare_v2(db, query, -1, &stmt, nil); rc != SQLITE_OK {
+        err_msg = string(sqlite3_errmsg(db))
+        err_str = string(sqlite3_errstr(rc))
+        trace_step("prepare", rc); return 1
+    }
+    defer _ = sqlite3_finalize(stmt)
+    MAX_ROWS :: 1024
+    column_count := sqlite3_column_count(stmt)
+
+    hdr, _ := new(HEADER)
+    column_names := make([]SQL_STRING, column_count)
+    data := make([]byte, mem.Kilobyte)
+
+    hdr.kind = .table
+    hdr.column_count = int(column_count)
+    hdr.columns_section_idx = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
+    hdr.data_section_idx = int(uintptr(rawptr(raw_data(data[:]))) - uintptr(rawptr(hdr)))
+
+    sb := strings.builder_from_bytes(data[:])
+    sqlite3_step(stmt)
+    i: int
+    for j: i32 = 0; j < column_count; j += 1 {
+        column_name := string(cstring(sqlite3_column_name(stmt, j)))
+        // len := int(sqlite3_column_bytes(stmt, j))
+        write_offset := strings.builder_len(sb)
+        n := strings.write_string(&sb, column_name)
+        // n := strings.write_string(&sb, "test")
+        // fmt.sbprint(&sb,"%v",column_name)
+        // n := strings.write_bytes(&sb, slice.from_ptr(column_name, len))
+
+        column_names[j] = {
+            offset = write_offset + hdr.data_section_idx,
+            len = n,
+        }
+    }
+    wasm_protocol_send_arena(result_arena)
+    return 0
+}
+
+
+// For now we treat column types as strict (by types of first row)
+// We skip rows if type mismatch happens
+// We aggregate values into output buffer with some kind of map to do type conversion later
+@(export)
+db_test_query :: proc "contextless" (arg_len: i32) -> i32 {
+    arena: mem.Arena
 
     context = runtime.default_context()
     mem.arena_init(&arena, arena_buf[:])
     defer mem.arena_free_all(&arena)
-
     context.allocator = mem.arena_allocator(&arena)
+
     sb := strings.builder_make()
     defer strings.builder_destroy(&sb)
 
@@ -104,11 +211,11 @@ db_query :: proc "contextless" (arg_len: i32) -> i32 {
     for j: i32 = 0; j < column_count; j += 1 {
         column_type := sqlite3_column_type(stmt, j)
         column_name := string(cstring(sqlite3_column_name(stmt, j)))
-        fmt.sbprintf(&sb, "%v (%v)\n", (column_name),column_type)
+        fmt.sbprintf(&sb, "%v (%v)\n", (column_name), column_type)
         // if j < column_count - 1 {strings.write_byte(&sb, '|')} else {strings.write_byte(&sb, '\n')}
     }
 
-    send_str(strings.to_string(sb))
+    wasm_protocol_send_str(strings.to_string(sb))
     return 0
 }
 
@@ -116,6 +223,7 @@ db_query :: proc "contextless" (arg_len: i32) -> i32 {
 @(export)
 db_extract_ids :: proc "contextless" () -> i32 {
     if !init_sqlite() {return 1}
+    arena: mem.Arena
     max_rows := 1000
     // current_db_data = (db_local)
     // current_db_size = len(db_local)
@@ -163,7 +271,7 @@ db_extract_ids :: proc "contextless" () -> i32 {
 @(export)
 check_db_v1 :: proc "contextless" () -> i32 {
     trace_reset()
-
+    arena: mem.Arena
     if !init_sqlite() {return 1}
 
     // mem_state.data = raw_data(db_local)
@@ -204,7 +312,7 @@ check_db_v1 :: proc "contextless" () -> i32 {
 
         i += 1
     }
-    send_str(strings.to_string(sb))
+    wasm_protocol_send_str(strings.to_string(sb))
     // send_str("check_db_v1")
     return 0
 }
@@ -249,6 +357,7 @@ check_db_v0 :: proc "contextless" () -> i32 {
 
 @(export)
 call1 :: proc "contextless" () -> i32 {
+    arena: mem.Arena
 
     context = runtime.default_context()
     mem.arena_init(&arena, arena_buf[:])
@@ -280,13 +389,14 @@ call1 :: proc "contextless" () -> i32 {
 
         i += 1
     }
-    send_str(strings.to_string(sb))
+    wasm_protocol_send_str(strings.to_string(sb))
     // send_str("call1_db")
     return 0
 }
 
 @(export)
 call2 :: proc "contextless" () -> i32 {
+    arena: mem.Arena
 
     context = runtime.default_context()
     mem.arena_init(&arena, arena_buf[:])
@@ -320,7 +430,7 @@ call2 :: proc "contextless" () -> i32 {
 
         i += 1
     }
-    send_str(strings.to_string(sb))
+    wasm_protocol_send_str(strings.to_string(sb))
 
     // send_str("call2_db")
     return 0

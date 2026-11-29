@@ -87,7 +87,7 @@ trace_step :: proc "contextless" (step: string, rc: c.int) {
 
 trace_flush :: proc "contextless" () {
     if trace_len == 0 {
-        send_str("ok")
+        wasm_protocol_send_str("ok")
         return
     }
     wasm_minimal_protocol_send_result_to_host(rawptr(&trace_buf[0]), i32(trace_len))

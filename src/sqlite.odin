@@ -16,6 +16,7 @@ foreign sqlite3 {
     sqlite3_open_v2 :: proc(filename: cstring, ppDb: ^rawptr, flags: i32, vfs: cstring) -> i32 ---
     sqlite3_close :: proc(db: rawptr) -> i32 ---
     sqlite3_errmsg :: proc(db: rawptr) -> cstring ---
+    sqlite3_errstr :: proc(rc: i32) -> cstring ---
 
     // ---- one-shot execution ----
     sqlite3_exec :: proc(db: rawptr, sql: cstring, cb: rawptr, arg: rawptr, errmsg: ^cstring) -> i32 ---
@@ -44,7 +45,6 @@ foreign sqlite3 {
     // ---- in-memory mount ----
     sqlite3_deserialize :: proc(db: rawptr, zSchema: cstring, pData: ^byte, szDb: i64, szBuf: i64, mFlags: u32) -> i32 ---
 }
-
 
 
 SQLITE_OK :: 0
