@@ -8,6 +8,7 @@ import "core:mem"
 MemState :: struct {
     data: []u8,
     initialized: bool,
+    transition: bool,
 }
 
 
@@ -136,6 +137,7 @@ open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
     sqlite_mem_state.data = data
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
     if rc != SQLITE_OK {
+        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
         if db != nil {_ = sqlite3_close(db)}
         return
     }
@@ -143,14 +145,30 @@ open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
 }
 
 
-load_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
+load_database :: proc(data: []byte, transition: bool = false) -> (db: rawptr, result: bool) {
     if !init_sqlite() {return}
     sqlite_mem_state.data = sqlite_db_buffer[:]
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
     if rc != SQLITE_OK {
+        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
         if db != nil {_ = sqlite3_close(db)}
         return
     }
     sqlite_mem_state.initialized = true
+    sqlite_mem_state.transition = transition
+    return db, true
+}
+
+
+open_database_static :: proc() -> (db: rawptr, result: bool) {
+    if !init_sqlite() {return}
+    if !sqlite_mem_state.transition {return}
+    sqlite_mem_state.data = sqlite_db_buffer[:]
+    rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
+    if rc != SQLITE_OK {
+        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
+        if db != nil {_ = sqlite3_close(db)}
+        return
+    }
     return db, true
 }
