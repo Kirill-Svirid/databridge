@@ -1,6 +1,19 @@
 package main
 
+import "core:slice"
 foreign import sqlite3 "bin/sqlite3_wasm.o"
+import "core:mem"
+
+
+MemState :: struct {
+    data: []u8,
+    initialized: bool,
+}
+
+
+sqlite_db_local :: #load("assets/sample.db3", []byte)
+sqlite_db_buffer: [16 * mem.Megabyte]byte // Load db into this buffer
+sqlite_mem_state: MemState
 
 
 @(default_calling_convention = "c")
@@ -92,41 +105,47 @@ SQLITE_DTYPE :: enum i32 {
 
 @(export)
 sqlite3_os_init :: proc "contextless" () -> i32 {
-    trace_str("os_init; ")
+    // TODO: Error handling?
     init_vfs()
     rc := sqlite3_vfs_register(&mem_vfs, 1)
-    if rc != SQLITE_OK {
-        trace_str("vfs_register rc=")
-        trace_int(i64(rc))
-    }
     return rc
 }
 
 @(export)
 sqlite3_os_end :: proc "contextless" () -> i32 {return 0}
 
-init_sqlite :: proc "contextless" () -> (result: bool) {
+init_sqlite :: proc() -> (result: bool) {
     if sqlite_mem_state.initialized {return true}
-    // if sqlite3_initialize() != SQLITE_OK {trace_str("init fail\n"); return false}
     rc := sqlite3_initialize()
     if rc != SQLITE_OK {
-        trace_str("initialize rc=")
-        trace_int(i64(rc))
-        trace_str("; ")
-        return false
+        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
+        return
     }
 
-    if sqlite3_vfs_register(&mem_vfs, 1) != SQLITE_OK {trace_str("vfs register fail\n"); return false}
+    if sqlite3_vfs_register(&mem_vfs, 1) != SQLITE_OK {
+        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
+        return
+    }
     sqlite_mem_state.initialized = true
     return true
 }
 
-sqlite_mem_state: MemState
 
-open_database :: proc "contextless" (data: [^]byte, size: int) -> (db: rawptr, result: bool) {
+open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
     if !init_sqlite() {return}
     sqlite_mem_state.data = data
-    sqlite_mem_state.size = size
+    rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
+    if rc != SQLITE_OK {
+        if db != nil {_ = sqlite3_close(db)}
+        return
+    }
+    return db, true
+}
+
+
+load_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
+    if !init_sqlite() {return}
+    sqlite_mem_state.data = sqlite_db_buffer[:]
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
     if rc != SQLITE_OK {
         if db != nil {_ = sqlite3_close(db)}
