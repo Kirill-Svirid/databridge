@@ -1,5 +1,8 @@
 
 
+// TODO: Implement byte-view in hex?
+
+
 #let parse_header(byte_data) = {
   let hdr = (:)
   hdr.kind = int.from-bytes(byte_data.slice(0, count: 4))

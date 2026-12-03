@@ -18,7 +18,7 @@ sqlite_initialized: bool
 typst_call_transition: bool
 
 
-sqlite_db_local :: #load("assets/sample.db3", []byte)
+// sqlite_db_local :: #load("assets/sample.db3", []byte)
 sqlite_db_buffer: [16 * mem.Megabyte]byte // Load db into this buffer
 sqlite_mem_state: MemState
 

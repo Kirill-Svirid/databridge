@@ -10,7 +10,6 @@ HEAP :: struct {
 }
 
 
-
 heap: HEAP
 
 sqlite3_file :: struct {
