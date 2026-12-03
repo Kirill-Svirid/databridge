@@ -8,8 +8,14 @@ import "core:mem"
 MemState :: struct {
     data: []u8,
     initialized: bool,
-    transition: bool,
+    // transition: bool,
 }
+
+
+sqlite_initialized: bool
+
+// Typst protocol — set once 
+typst_call_transition: bool
 
 
 sqlite_db_local :: #load("assets/sample.db3", []byte)
@@ -155,14 +161,14 @@ load_database :: proc(data: []byte, transition: bool = false) -> (db: rawptr, re
         return
     }
     sqlite_mem_state.initialized = true
-    sqlite_mem_state.transition = transition
+    typst_call_transition = transition
     return db, true
 }
 
 
 open_database_static :: proc() -> (db: rawptr, result: bool) {
     if !init_sqlite() {return}
-    if !sqlite_mem_state.transition {return}
+    if !typst_call_transition {return}
     sqlite_mem_state.data = sqlite_db_buffer[:]
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
     if rc != SQLITE_OK {

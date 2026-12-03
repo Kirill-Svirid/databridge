@@ -9,7 +9,6 @@ HEAP :: struct {
     initialized: bool,
 }
 
-// heap: [8 * mem.Megabyte]byte
 
 
 heap: HEAP
