@@ -1,65 +1,37 @@
 #import "src.typ": *
-#let _plugin = plugin("../bin/sqlite_plugin.wasm")
+#set page(fill: color.hsl(221.25deg, 28.57%, 10.98%))
+#set text(fill: color.hsl(221.46deg, 84.83%, 71.57%))
 
+#let db = plugin("../bin/sqlite_plugin.wasm")
+#let db_bytes = read("sample.sqlite", encoding: none)
 
-#let bytes_array_of_int(byte_data, base: 8) = {
-  let size = int((byte_data.len()) / base)
-  let chunk
-  let result = ()
-  for i in range(size) {
-    chunk = byte_data.slice(i * base, count: base)
-    result.push(int.from-bytes(chunk, endian: "little"))
-  }
-  return result
-}
+// Implementation of state transition on load db
+#let db_stat = plugin.transition(db.load_db_transition, db_bytes)
 
+#let qry_arr = (
+  "SELECT t.* FROM Track AS t 
+  order by milliseconds desc",
 
+  "SELECT t.* FROM Track AS t limit 50",
 
+  "SELECT name FROM sqlite_schema 
+  WHERE type = 'table' AND name NOT LIKE 'sqlite_%';",
 
-#let qry = "
-select * from track limit 100;
-"
+  "SELECT * FROM genre;",
 
-#let names = _plugin.db_test_query(bytes("select * from track limit 100;"))
-#str(names)
+  "SELECT type, name, tbl_name, sql FROM sqlite_schema;",
+)
 
-// #let table_names_columns = _plugin.db_test_query(bytes(qry))
-// #str(table_names_columns)
+#let qry = qry_arr.at(0)
 
+#let max = 10.to-bytes(size: 4, endian: "little")
 
-// HEADER :: struct {
-//     kind: HEADER_KIND,
-//     column_count, row_count: int,
-//     columns_section_idx: int,
-//     value_section_idx: int,
-//     data_section_idx: int,
-// }
+#let bytes_output_load = db_stat.db_static_query(bytes(qry), max)
 
 
 
-```
-HEADER :: struct {
-    kind: HEADER_KIND,
-    column_count, row_count: int,
-    columns_section_idx: int,
-    value_section_idx: int,
-    data_section_idx: int,
-}
+#let result = parse_query_output(bytes_output_load)
 
-```
+#result
 
-#let bytes_output = _plugin.get_column_names(bytes(qry))
-
-
-// #bytes_array_of_int(bytes_output, base: 4).enumerate().map(((i, b)) => (i * 4, b))
-
-#parse_header(bytes_output)
-
-#let names = parse_query_output(bytes_output)
-
-#names
-
-// #int.from-bytes(result.slice(32,count:8))
-
-// #bytes_array_of_int(result)
-
+// #result.data.Name.join(parbreak())
