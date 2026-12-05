@@ -3,12 +3,14 @@ package main
 import "base:runtime"
 import "core:bytes"
 import "core:encoding/endian"
+import "core:encoding/json"
 import "core:fmt"
 import "core:hash/xxhash"
 import "core:mem"
 import "core:slice"
 import "core:strings"
 import "intenals"
+
 
 foreign import typst_env "typst_env"
 
@@ -59,6 +61,7 @@ HEADER :: struct {
     column_section_offset: int,
     value_section_offset: int,
     blob_section_offset: int,
+    json_metadata: SQLITE_SECTION_BLOB,
 }
 
 SQLITE_SECTION_BLOB :: struct {
@@ -75,12 +78,25 @@ SQLITE_VALUE :: struct {
 }
 
 
-arena_buf: [4 * mem.Megabyte]byte
-temp_buf: [16 * mem.Kilobyte]byte
+Metadata :: struct {
+    row_count: int,
+    value_section_len: int,
+    blob_section_len: int,
+    cashed_entries: int,
+    offset: int,
+}
+
+arena_buf: [8 * mem.Megabyte]byte
+temp_buf: [32 * mem.Kilobyte]byte
 
 
-query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, result_arena: mem.Arena, max_rows: i32) -> (ok: bool) {
+query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, max_rows: i32) -> (ok: bool) {
+    arena: mem.Arena
+    mem.arena_init(&arena, buffer[:])
+
     stmt: rawptr
+    metadata: Metadata
+    context.allocator = mem.arena_allocator(&arena)
 
     if rc := sqlite3_prepare_v2(db, sql, -1, &stmt, nil); rc != SQLITE_OK {
         wasm_protocol_send_tprintf("WASM panic!\n%v\n%v", sqlite3_errstr(rc), sqlite3_errmsg(db))
@@ -94,26 +110,26 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, result_arena: mem
     hdr, _ := new(HEADER)
     column_names := make([]SQLITE_SECTION_BLOB, column_count)
 
-    // Convert it to SOA (it costs like 1/3 of allocated buffer), and consider limiting size to 8 bytes
-    values := make_soa_slice(#soa[]SQLITE_VALUE, length = column_count * max_rows)
-    remaining := len(result_arena.data) - int(result_arena.offset) - 512 * mem.Byte
+    values := make(#soa[]SQLITE_VALUE, length = column_count * max_rows)
+    remaining := len(arena.data) - arena.offset - 10 * mem.Kilobyte
     sb, sb_err := strings.builder_make(0, remaining)
-    s := fmt.sbprint(&sb, "testtest")
 
     if sb_err != .None {
         wasm_protocol_panic_printf(
             "arena_left:%v\ncap:%v\nsb_err:%v",
-            len(result_arena.data) - result_arena.offset,
+            len(arena.data) - arena.offset,
             remaining,
             sb_err,
         )
         return
     }
+    metadata.offset = arena.offset
     hdr.kind = .table
     hdr.column_count = int(column_count)
     hdr.column_section_offset = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
     hdr.value_section_offset = int(uintptr(rawptr(raw_data(values.tag))) - uintptr(rawptr(hdr)))
     hdr.blob_section_offset = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(hdr)))
+
 
     for j: i32 = 0; j < column_count; j += 1 {
         column_name := string(cstring(sqlite3_column_name(stmt, j)))
@@ -186,20 +202,29 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, result_arena: mem
         if i == max_rows do break
     }
     hdr.row_count = int(i)
+    metadata.row_count = int(i)
+    metadata.blob_section_len = arena.offset - hdr.blob_section_offset
+    metadata.value_section_len = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(raw_data(values.tag))))
+    metadata.cashed_entries = len(temp_value_map)
+    if data, err := json.marshal(metadata, allocator = context.temp_allocator); err == nil {
+        write_offset := strings.builder_len(sb)
+        bytes_written, err := strings.write_bytes(&sb, data)
+        hdr.json_metadata = {
+            offset = i32(write_offset + hdr.blob_section_offset),
+            len    = i32(bytes_written),
+        }
+    }
+
     return true
 }
 
 
 @(export)
 db_static_query :: proc "contextless" (query_len: i32, max_rows_len: i32) -> i32 {
-    result_arena, temp_arena: mem.Arena
-
     context = runtime.default_context()
-    mem.arena_init(&result_arena, arena_buf[:])
+    temp_arena: mem.Arena
     mem.arena_init(&temp_arena, temp_buf[:])
-    defer mem.arena_free_all(&result_arena)
     context.temp_allocator = mem.arena_allocator(&temp_arena)
-    context.allocator = mem.arena_allocator(&result_arena)
 
     input_buf := make([]byte, 4 * mem.Kilobyte, context.temp_allocator)
     wasm_minimal_protocol_write_args_to_buffer(raw_data(input_buf[:]))
@@ -232,11 +257,12 @@ db_static_query :: proc "contextless" (query_len: i32, max_rows_len: i32) -> i32
     csb := strings.builder_from_slice(cbuf[:])
     fmt.sbprint(&csb, query)
     cquery := strings.to_cstring(&csb)
-    if !query_sqlite_and_build_arena(db, cquery, result_arena, max_rows) {
+    if !query_sqlite_and_build_arena(db, cquery, arena_buf[:], max_rows) {
         return 1
     }
 
-    wasm_protocol_send_arena(result_arena)
+    wasm_protocol_send_bytes(arena_buf[:])
+    // wasm_protocol_send_arena(result_arena)
     return 0
 }
 

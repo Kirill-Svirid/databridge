@@ -15,7 +15,12 @@
   hdr.row_count = int.from-bytes(byte_data.slice(8, count: 4))
   hdr.columns_section_offset = int.from-bytes(byte_data.slice(12, count: 4))
   hdr.tag_value_section_offset = int.from-bytes(byte_data.slice(16, count: 4))
-  hdr.data_section_offset = int.from-bytes(byte_data.slice(20, count: 4))
+  hdr.blob_section_offset = int.from-bytes(byte_data.slice(20, count: 4))
+  let metadata = byte_data.slice(24, count: 8)
+  hdr.metedata = json(byte_data.slice(
+    int.from-bytes(metadata.slice(0, count: 4)),
+    count: int.from-bytes(metadata.slice(4, count: 4)),
+  ))
   return hdr
 }
 
@@ -39,13 +44,13 @@
   //   tags:   u32 × (R * C)
   //   values: u64 × (R * C)
   let tags_base = hdr.tag_value_section_offset
-  let values_base = tags_base + R * C * 4
+  let values_base_aligned = calc.div-euclid((tags_base + R * C * 4) + 7, 8) * 8
 
   for j in range(C) {
     for i in range(R) {
       let idx = i * C + j
       let tag = int.from-bytes(byte_data.slice(tags_base + idx * 4, count: 4))
-      let raw = byte_data.slice(values_base + idx * 8, count: 8)
+      let raw = byte_data.slice(values_base_aligned + idx * 8, count: 8)
 
       let value = if tag == 1 {
         // INTEGER
