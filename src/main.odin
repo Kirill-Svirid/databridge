@@ -1,8 +1,10 @@
 package main
 
 import "base:runtime"
+import "core:bytes"
 import "core:encoding/endian"
 import "core:fmt"
+import "core:hash/xxhash"
 import "core:mem"
 import "core:slice"
 import "core:strings"
@@ -44,14 +46,6 @@ wasm_protocol_send_arena :: proc "contextless" (a: mem.Arena) {
 }
 
 
-SQL_BLOB :: struct {
-    offset, len: int,
-}
-SQL_TEXT :: distinct SQL_BLOB
-SQL_INTEGER :: i64
-SQL_FLOAT :: f64
-
-
 HEADER_KIND :: enum {
     error,
     table,
@@ -62,28 +56,26 @@ HEADER_KIND :: enum {
 HEADER :: struct {
     kind: HEADER_KIND,
     column_count, row_count: int,
-    column_section_idx: int,
-    value_section_idx: int,
-    data_section_idx: int,
+    column_section_offset: int,
+    value_section_offset: int,
+    blob_section_offset: int,
 }
 
-SQLITE_VALUE :: union {
-    SQL_INTEGER,
-    SQL_FLOAT,
-    SQL_TEXT,
-    SQL_BLOB,
+SQLITE_SECTION_BLOB :: struct {
+    offset, len: i32,
+}
+
+SQLITE_VALUE :: struct {
+    tag: SQLITE_DTYPE,
+    v: struct #raw_union {
+        i: i64,
+        f: f64,
+        b: SQLITE_SECTION_BLOB,
+    },
 }
 
 
-SQLITE_QUERY_RESULT :: struct {
-    hdr: HEADER,
-    names: []SQL_TEXT,
-    values: []SQLITE_VALUE,
-    data: []byte, // the string/blob tail
-}
-
-
-arena_buf: [16 * mem.Megabyte]byte
+arena_buf: [4 * mem.Megabyte]byte
 temp_buf: [16 * mem.Kilobyte]byte
 
 
@@ -97,20 +89,31 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, result_arena: mem
     defer _ = sqlite3_finalize(stmt)
 
     column_count := sqlite3_column_count(stmt)
+    temp_value_map := make(map[u64]SQLITE_SECTION_BLOB, capacity = max_rows, allocator = context.temp_allocator)
 
     hdr, _ := new(HEADER)
-    column_names := make([]SQL_TEXT, column_count)
+    column_names := make([]SQLITE_SECTION_BLOB, column_count)
 
     // Convert it to SOA (it costs like 1/3 of allocated buffer), and consider limiting size to 8 bytes
-    // value_types:=
-    values := make([]SQLITE_VALUE, column_count * max_rows * size_of(SQLITE_VALUE))
-    sb := strings.builder_make(0, len(result_arena.data) - result_arena.offset)
+    values := make_soa_slice(#soa[]SQLITE_VALUE, length = column_count * max_rows)
+    remaining := len(result_arena.data) - int(result_arena.offset) - 512 * mem.Byte
+    sb, sb_err := strings.builder_make(0, remaining)
+    s := fmt.sbprint(&sb, "testtest")
 
+    if sb_err != .None {
+        wasm_protocol_panic_printf(
+            "arena_left:%v\ncap:%v\nsb_err:%v",
+            len(result_arena.data) - result_arena.offset,
+            remaining,
+            sb_err,
+        )
+        return
+    }
     hdr.kind = .table
     hdr.column_count = int(column_count)
-    hdr.column_section_idx = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
-    hdr.value_section_idx = int(uintptr(rawptr(raw_data(values[:]))) - uintptr(rawptr(hdr)))
-    hdr.data_section_idx = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(hdr)))
+    hdr.column_section_offset = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
+    hdr.value_section_offset = int(uintptr(rawptr(raw_data(values.tag))) - uintptr(rawptr(hdr)))
+    hdr.blob_section_offset = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(hdr)))
 
     for j: i32 = 0; j < column_count; j += 1 {
         column_name := string(cstring(sqlite3_column_name(stmt, j)))
@@ -118,8 +121,8 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, result_arena: mem
         bytes_written := strings.write_string(&sb, column_name)
 
         column_names[j] = {
-            offset = write_offset + hdr.data_section_idx,
-            len = bytes_written,
+            offset = i32(write_offset + hdr.blob_section_offset),
+            len    = i32(bytes_written),
         }
     }
 
@@ -127,34 +130,57 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, result_arena: mem
     i: i32
     for sqlite3_step(stmt) == SQLITE_ROW {
         for j: i32 = 0; j < column_count; j += 1 {
-            value: SQLITE_VALUE
+            section_value: SQLITE_VALUE
             switch value_type := sqlite3_column_type(stmt, j); value_type {
-            case .INTEGER:
-                value = SQL_INTEGER(sqlite3_column_int64(stmt, j))
-            case .FLOAT:
-                value = SQL_FLOAT(sqlite3_column_double(stmt, j))
-            case .TEXT:
-                str := string(cstring(sqlite3_column_text(stmt, j)))
-                write_offset := strings.builder_len(sb)
-                bytes_written, err := strings.write_string(&sb, str)
-                if err != .None {
-                    wasm_protocol_send_tprintf("WASM panic!\nData buffer out of memory")
-                    return
-                }
-                value = SQL_TEXT({offset = write_offset + hdr.data_section_idx, len = bytes_written})
-            case .BLOB:
-                bytes := transmute(^byte)sqlite3_column_blob(stmt, j)
+            case .INTEGER: section_value = {
+                        tag = value_type,
+                        v = {i = sqlite3_column_int64(stmt, j)},
+                    }
+            case .FLOAT: section_value = {
+                        tag = value_type,
+                        v = {f = sqlite3_column_double(stmt, j)},
+                    }
+            case .TEXT, .BLOB:
                 len := sqlite3_column_bytes(stmt, j)
-                write_offset := strings.builder_len(sb)
-                bytes_written, err := strings.write_bytes(&sb, slice.from_ptr(bytes, int(len)))
-                if err != .None {
-                    wasm_protocol_send_tprintf("WASM panic!\nData buffer out of memory")
-                    return
+                value_bytes := slice.bytes_from_ptr(sqlite3_column_blob(stmt, j), int(len))
+                hs := xxhash.XXH3_64_with_seed(value_bytes, u64(value_type))
+                blob_info, value_found := temp_value_map[hs]
+
+                if value_found {
+                    section_bytes := sb.buf[blob_info.offset:][:blob_info.len]
+                    if bytes.equal(value_bytes, section_bytes) {
+                        section_value = {
+                            tag = value_type,
+                            v = {b = blob_info},
+                        }
+                    } else {
+                        write_offset := strings.builder_len(sb)
+                        bytes_written, err := strings.write_bytes(&sb, value_bytes)
+                        if err != .None {
+                            wasm_protocol_panic_printf("Data buffer out of memory")
+                            return
+                        }
+                        section_value = {
+                            tag = value_type,
+                            v = {b = {offset = i32(write_offset + hdr.blob_section_offset), len = i32(bytes_written)}},
+                        }
+                    }
+                } else {
+                    write_offset := strings.builder_len(sb)
+                    bytes_written, err := strings.write_bytes(&sb, value_bytes)
+                    if err != .None {
+                        wasm_protocol_panic_printf("Data buffer out of memory")
+                        return
+                    }
+                    section_value = {
+                        tag = value_type,
+                        v = {b = {offset = i32(write_offset + hdr.blob_section_offset), len = i32(bytes_written)}},
+                    }
+                    temp_value_map[hs] = blob_info
                 }
-                value = SQL_BLOB({offset = write_offset + hdr.data_section_idx, len = bytes_written})
             case .NULL:
             }
-            values[i * column_count + j] = value
+            values[i * column_count + j] = section_value
         }
         i += 1
         if i == max_rows do break
@@ -189,7 +215,7 @@ db_static_query :: proc "contextless" (query_len: i32, max_rows_len: i32) -> i32
         return 1
     }
 
-    if !init_sqlite() {return 1}
+    if !init_sqlite() { return 1 }
 
 
     if !typst_call_transition {
@@ -206,123 +232,123 @@ db_static_query :: proc "contextless" (query_len: i32, max_rows_len: i32) -> i32
     csb := strings.builder_from_slice(cbuf[:])
     fmt.sbprint(&csb, query)
     cquery := strings.to_cstring(&csb)
-    query_sqlite_and_build_arena(db, cquery, result_arena, max_rows)
+    if !query_sqlite_and_build_arena(db, cquery, result_arena, max_rows) {
+        return 1
+    }
 
     wasm_protocol_send_arena(result_arena)
     return 0
 }
 
 
-@(export)
-db_query :: proc "contextless" (db_len: i32, query_len: i32, max_rows_len: i32) -> i32 {
-    result_arena, temp_arena: mem.Arena
+// @(export)
+// db_query :: proc "contextless" (db_len: i32, query_len: i32, max_rows_len: i32) -> i32 {
+//     result_arena, temp_arena: mem.Arena
 
-    context = runtime.default_context()
-    mem.arena_init(&result_arena, arena_buf[:])
-    mem.arena_init(&temp_arena, temp_buf[:])
-    defer mem.arena_free_all(&result_arena)
-    context.temp_allocator = mem.arena_allocator(&temp_arena)
-    context.allocator = mem.arena_allocator(&result_arena)
+//     context = runtime.default_context()
+//     mem.arena_init(&result_arena, arena_buf[:])
+//     mem.arena_init(&temp_arena, temp_buf[:])
+//     defer mem.arena_free_all(&result_arena)
+//     context.temp_allocator = mem.arena_allocator(&temp_arena)
+//     context.allocator = mem.arena_allocator(&result_arena)
 
-    if db_len > len(sqlite_db_buffer) {
-        wasm_protocol_send_tprintf("WASM error. DB size is too large")
-        return 1
-    }
+//     if db_len > len(sqlite_db_buffer) {
+//         wasm_protocol_send_tprintf("WASM error. DB size is too large")
+//         return 1
+//     }
 
-    wasm_minimal_protocol_write_args_to_buffer(raw_data(sqlite_db_buffer[:]))
-    sqlite_db_bytes := sqlite_db_buffer[:db_len]
-    query := string(sqlite_db_buffer[db_len:][:query_len])
-    max_rows, _ := endian.get_i32(sqlite_db_buffer[db_len + query_len:][:max_rows_len], .Little)
+//     wasm_minimal_protocol_write_args_to_buffer(raw_data(sqlite_db_buffer[:]))
+//     sqlite_db_bytes := sqlite_db_buffer[:db_len]
+//     query := string(sqlite_db_buffer[db_len:][:query_len])
+//     max_rows, _ := endian.get_i32(sqlite_db_buffer[db_len + query_len:][:max_rows_len], .Little)
 
-    if max_rows <= 0 {
-        wasm_protocol_send_tprintf("WASM panic!\n max_row=[%v] must be greater than 0", max_rows)
-        return 1
-    }
-
-
-    if !init_sqlite() {return 1}
-    db, ok := load_database(sqlite_mem_state.data)
-    defer _ = sqlite3_close(db)
-    err_msg, err_str: string
-
-    cbuf: [256]byte
-    csb := strings.builder_from_slice(cbuf[:])
-    fmt.sbprint(&csb, query)
-    cquery := strings.to_cstring(&csb)
-    stmt: rawptr
-    if rc := sqlite3_prepare_v2(db, cquery, -1, &stmt, nil); rc != SQLITE_OK {
-        wasm_protocol_send_tprintf("WASM panic!\n%v\n%v", sqlite3_errstr(rc), sqlite3_errmsg(db))
-        return 1
-    }
-    defer _ = sqlite3_finalize(stmt)
-
-    column_count := sqlite3_column_count(stmt)
-
-    hdr, _ := new(HEADER)
-    column_names := make([]SQL_TEXT, column_count)
-
-    // Convert it to SOA (it costs like 1/3 of allocated buffer), and consider limiting size to 8 bytes
-    // value_types:=
-    values := make([]SQLITE_VALUE, column_count * max_rows * size_of(SQLITE_VALUE))
-    sb := strings.builder_make(0, len(result_arena.data) - result_arena.offset)
-
-    hdr.kind = .table
-    hdr.column_count = int(column_count)
-    hdr.column_section_idx = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
-    hdr.value_section_idx = int(uintptr(rawptr(raw_data(values[:]))) - uintptr(rawptr(hdr)))
-    hdr.data_section_idx = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(hdr)))
-
-    for j: i32 = 0; j < column_count; j += 1 {
-        column_name := string(cstring(sqlite3_column_name(stmt, j)))
-        write_offset := strings.builder_len(sb)
-        bytes_written := strings.write_string(&sb, column_name)
-
-        column_names[j] = {
-            offset = write_offset + hdr.data_section_idx,
-            len = bytes_written,
-        }
-    }
+//     if max_rows <= 0 {
+//         wasm_protocol_send_tprintf("WASM panic!\n max_row=[%v] must be greater than 0", max_rows)
+//         return 1
+//     }
 
 
-    i: i32
-    for sqlite3_step(stmt) == SQLITE_ROW {
-        for j: i32 = 0; j < column_count; j += 1 {
-            value: SQLITE_VALUE
-            switch value_type := sqlite3_column_type(stmt, j); value_type {
-            case .INTEGER:
-                value = SQL_INTEGER(sqlite3_column_int64(stmt, j))
-            case .FLOAT:
-                value = SQL_FLOAT(sqlite3_column_double(stmt, j))
-            case .TEXT:
-                str := string(cstring(sqlite3_column_text(stmt, j)))
-                write_offset := strings.builder_len(sb)
-                bytes_written, err := strings.write_string(&sb, str)
-                if err != .None {
-                    wasm_protocol_send_tprintf("WASM panic!\nData buffer out of memory")
-                    return 1
-                }
-                value = SQL_TEXT({offset = write_offset + hdr.data_section_idx, len = bytes_written})
-            case .BLOB:
-                bytes := transmute(^byte)sqlite3_column_blob(stmt, j)
-                len := sqlite3_column_bytes(stmt, j)
-                write_offset := strings.builder_len(sb)
-                bytes_written, err := strings.write_bytes(&sb, slice.from_ptr(bytes, int(len)))
-                if err != .None {
-                    wasm_protocol_send_tprintf("WASM panic!\nData buffer out of memory")
-                    return 1
-                }
-                value = SQL_BLOB({offset = write_offset + hdr.data_section_idx, len = bytes_written})
-            case .NULL:
-            }
-            values[i * column_count + j] = value
-        }
-        i += 1
-        if i == max_rows do break
-    }
-    hdr.row_count = int(i)
-    wasm_protocol_send_arena(result_arena)
-    return 0
-}
+//     if !init_sqlite() { return 1 }
+//     db, ok := load_database(sqlite_mem_state.data)
+//     defer _ = sqlite3_close(db)
+//     err_msg, err_str: string
+
+//     cbuf: [256]byte
+//     csb := strings.builder_from_slice(cbuf[:])
+//     fmt.sbprint(&csb, query)
+//     cquery := strings.to_cstring(&csb)
+//     stmt: rawptr
+//     if rc := sqlite3_prepare_v2(db, cquery, -1, &stmt, nil); rc != SQLITE_OK {
+//         wasm_protocol_send_tprintf("WASM panic!\n%v\n%v", sqlite3_errstr(rc), sqlite3_errmsg(db))
+//         return 1
+//     }
+//     defer _ = sqlite3_finalize(stmt)
+
+//     column_count := sqlite3_column_count(stmt)
+
+//     hdr, _ := new(HEADER)
+//     column_names := make([]SQL_TEXT, column_count)
+
+//     // Convert it to SOA (it costs like 1/3 of allocated buffer), and consider limiting size to 8 bytes
+//     // value_types:=
+//     values := make([]SQLITE_VALUE, column_count * max_rows * size_of(SQLITE_VALUE))
+//     sb := strings.builder_make(0, len(result_arena.data) - result_arena.offset)
+
+//     hdr.kind = .table
+//     hdr.column_count = int(column_count)
+//     hdr.column_section_idx = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
+//     hdr.value_section_idx = int(uintptr(rawptr(raw_data(values[:]))) - uintptr(rawptr(hdr)))
+//     hdr.data_section_idx = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(hdr)))
+
+//     for j: i32 = 0; j < column_count; j += 1 {
+//         column_name := string(cstring(sqlite3_column_name(stmt, j)))
+//         write_offset := strings.builder_len(sb)
+//         bytes_written := strings.write_string(&sb, column_name)
+
+//         column_names[j] = {
+//             offset = write_offset + hdr.data_section_idx,
+//             len    = bytes_written,
+//         }
+//     }
+
+
+//     i: i32
+//     for sqlite3_step(stmt) == SQLITE_ROW {
+//         for j: i32 = 0; j < column_count; j += 1 {
+//             value: SQLITE_VALUE
+//             switch value_type := sqlite3_column_type(stmt, j); value_type {
+//             case .INTEGER: value = SQL_INTEGER(sqlite3_column_int64(stmt, j))
+//             case .FLOAT: value = SQL_FLOAT(sqlite3_column_double(stmt, j))
+//             case .TEXT:
+//                 str := string(cstring(sqlite3_column_text(stmt, j)))
+//                 write_offset := strings.builder_len(sb)
+//                 bytes_written, err := strings.write_string(&sb, str)
+//                 if err != .None {
+//                     wasm_protocol_send_tprintf("WASM panic!\nData buffer out of memory")
+//                     return 1
+//                 }
+//                 value = SQL_TEXT({offset = write_offset + hdr.data_section_idx, len = bytes_written})
+//             case .BLOB:
+//                 bytes := transmute(^byte)sqlite3_column_blob(stmt, j)
+//                 len := sqlite3_column_bytes(stmt, j)
+//                 write_offset := strings.builder_len(sb)
+//                 bytes_written, err := strings.write_bytes(&sb, slice.from_ptr(bytes, int(len)))
+//                 if err != .None {
+//                     wasm_protocol_send_tprintf("WASM panic!\nData buffer out of memory")
+//                     return 1
+//                 }
+//                 value = SQL_BLOB({offset = write_offset + hdr.data_section_idx, len = bytes_written})
+//             case .NULL:
+//             }
+//             values[i * column_count + j] = value
+//         }
+//         i += 1
+//         if i == max_rows do break
+//     }
+//     hdr.row_count = int(i)
+//     wasm_protocol_send_arena(result_arena)
+//     return 0
+// }
 
 
 @(export)
@@ -345,11 +371,11 @@ load_db_transition :: proc "contextless" (db_len: i32) -> i32 {
     sqlite_db_bytes := sqlite_db_buffer[:db_len]
 
 
-    if !init_sqlite() {return 1}
+    if !init_sqlite() { return 1 }
     _, ok := load_database(sqlite_db_bytes, true)
     if !ok do return 1
     return 0
 }
 
 
-main :: proc() {}
+main :: proc() {  }

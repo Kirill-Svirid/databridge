@@ -1,82 +1,76 @@
-
-
 // TODO: Implement byte-view in hex?
 
 
+// HEADER layout (all u32 little-endian, 24 bytes total):
+//   0   kind
+//   4   column_count
+//   8   row_count
+//   12  offset of SQLITE_SECTION_BLOB[] (column names)
+//   16  offset of tag/value section
+//   20  offset of text/blob tail
 #let parse_header(byte_data) = {
   let hdr = (:)
   hdr.kind = int.from-bytes(byte_data.slice(0, count: 4))
   hdr.column_count = int.from-bytes(byte_data.slice(4, count: 4))
   hdr.row_count = int.from-bytes(byte_data.slice(8, count: 4))
   hdr.columns_section_offset = int.from-bytes(byte_data.slice(12, count: 4))
-  hdr.value_section_offset = int.from-bytes(byte_data.slice(16, count: 4))
+  hdr.tag_value_section_offset = int.from-bytes(byte_data.slice(16, count: 4))
   hdr.data_section_offset = int.from-bytes(byte_data.slice(20, count: 4))
-  // hdr.trace = str(byte_data.slice(24, count: 256))
   return hdr
 }
 
-
 #let parse_query_output(byte_data) = {
   let hdr = parse_header(byte_data)
-  let columns = ()
-  let column_offset = hdr.columns_section_offset
-  for i in range(hdr.column_count) {
-    let name_b = byte_data.slice(column_offset + i * 8, count: 8)
-    let name_idx = int.from-bytes(name_b.slice(0, 4))
-    let name_len = int.from-bytes(name_b.slice(4, 8))
+  let C = hdr.column_count
+  let R = hdr.row_count
+  // ---- column names ----
+  // SQLITE_SECTION_BLOB: { offset: u32, len: u32 }
+  let columns = range(C).map(i => {
+    let base = hdr.columns_section_offset + i * 8
+    let off = int.from-bytes(byte_data.slice(base, count: 4))
+    let len = int.from-bytes(byte_data.slice(base + 4, count: 4))
+    str(byte_data.slice(off, count: len))
+  })
 
-    let name_s = str(byte_data.slice(name_idx, count: name_len))
-    columns.push(name_s)
-  }
+  let data = columns.map(name => (name, (none,) * R)).to-dict()
 
-  let value_col = ()
-  let row_count = hdr.row_count
-  let column_count = hdr.column_count
-  let value_offset = hdr.value_section_offset
-  let data_offset = hdr.data_section_offset
-  let data = columns.map(col => (col, none)).to-dict()
+  // ---- tag/value section ----
+  // Values are column-major: index = row * C + col.
+  //   tags:   u32 × (R * C)
+  //   values: u64 × (R * C)
+  let tags_base = hdr.tag_value_section_offset
+  let values_base = tags_base + R * C * 4
 
-  let value
-  // let value_offset
-  let column = (none,) * row_count
+  for j in range(C) {
+    for i in range(R) {
+      let idx = i * C + j
+      let tag = int.from-bytes(byte_data.slice(tags_base + idx * 4, count: 4))
+      let raw = byte_data.slice(values_base + idx * 8, count: 8)
 
-  let value_index
-  let value_data_index
-  for (j, col) in columns.enumerate() {
-    for i in range(hdr.row_count) {
-      value_index = value_offset + i * 16 * column_count + 16 * j
-      let value_bytes = byte_data.slice(
-        value_index,
-        count: 16,
-      )
-      let value_b = value_bytes.slice(0, count: 8)
-      let tag = int.from-bytes(value_bytes.slice(8, count: 1))
-      if tag == 1 {
-        value = int.from-bytes(value_b.slice(0, count: 8))
+      let value = if tag == 1 {
+        // INTEGER
+        int.from-bytes(raw)
       } else if tag == 2 {
-        value = float.from-bytes(value_b.slice(0, count: 8))
+        // FLOAT
+        float.from-bytes(raw)
       } else if tag == 3 {
-        let str_idx = int.from-bytes(value_b.slice(0, 4))
-        let str_len = int.from-bytes(value_b.slice(4, 8))
-        value = str(byte_data.slice(str_idx, count: str_len))
-        // value = (value_index)
+        // TEXT
+        let offset = int.from-bytes(raw.slice(0, count: 4))
+        let len = int.from-bytes(raw.slice(4, count: 4))
+        str(byte_data.slice(offset, count: len))
       } else if tag == 4 {
-        let blob_idx = int.from-bytes(value_b.slice(0, 4))
-        let blob_len = int.from-bytes(value_b.slice(4, 8))
-        value = str(byte_data.slice(blob_idx, count: blob_len))
+        // BLOB
+        let offset = int.from-bytes(raw.slice(0, count: 4))
+        let len = int.from-bytes(raw.slice(4, count: 4))
+        byte_data.slice(offset, count: len)
       } else {
-        value = none
+        // NULL
+        none
       }
-      column.at(i) = value
+      data.at(columns.at(j)).at(i) = value
     }
-    data.at(col) = column
   }
-
-  return (
-    row_count: hdr.row_count,
-    column_count: hdr.column_count,
-    data: data,
-  )
+  return (row_count: R, column_count: C, data: data)
 }
 
 
