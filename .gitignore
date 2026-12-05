@@ -6,8 +6,10 @@ bin/
 *.lib
 *.dll
 *.wasm
+*.rdi
+*.pdb
 
-# Typst
+# Typst PDF
 *.pdf
 
 # Odin
@@ -15,7 +17,6 @@ bin/
 
 # Editor
 .vscode/
-.idea/
 *.swp
 *.swo
 
@@ -27,11 +28,11 @@ Thumbs.db
 *.log
 dump.txt
 
-# Python (for test DB generation)
-__pycache__/
-*.pyc
-
 # DB
 *.sqlite
 *.db*
 index.html
+
+
+# OTHER
+sandbox/
