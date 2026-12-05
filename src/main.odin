@@ -6,7 +6,6 @@ import "core:fmt"
 import "core:mem"
 import "core:slice"
 import "core:strings"
-import "intenals"
 
 foreign import typst_env "typst_env"
 
