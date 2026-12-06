@@ -2,14 +2,15 @@ package main
 
 import "base:runtime"
 import "core:bytes"
+import sa "core:container/small_array"
 import "core:encoding/endian"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:hash/xxhash"
 import "core:mem"
 import "core:slice"
 import "core:strings"
-
 
 foreign import typst_env "typst_env"
 
@@ -60,6 +61,7 @@ HEADER :: struct {
     column_section_offset: int,
     value_section_offset: int,
     blob_section_offset: int,
+    blob_section_length: int,
     json_metadata: SQLITE_SECTION_BLOB,
 }
 
@@ -77,34 +79,47 @@ SQLITE_VALUE :: struct {
 }
 
 
-Metadata :: struct {
-    row_count: int,
-    value_section_len: int,
-    blob_section_len: int,
-    cashed_entries: int,
-    offset: int,
-}
-
 arena_buf: [8 * mem.Megabyte]byte
-temp_buf: [32 * mem.Kilobyte]byte
+temp_buf: [0.5 * mem.Megabyte]byte
 
 
 query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, max_rows: i32) -> (ok: bool) {
+
+    Metadata :: struct {
+        row_count: int,
+        value_section_len: int,
+        blob_section_len: int,
+        offset: int,
+    }
+
+    Blob_Entry :: struct {
+        hash: xxhash.xxh_u64,
+        section_blob: SQLITE_SECTION_BLOB,
+    }
+
     arena: mem.Arena
     mem.arena_init(&arena, buffer[:])
+    dedup: sa.Small_Array(2, Blob_Entry)
+
+    dedup_find :: proc(arr: []Blob_Entry, hash: xxhash.xxh_u64) -> (Blob_Entry, int, bool) {
+        for e, i in arr {
+            if e.hash == hash { return e, i, true }
+        }
+        return {}, 0, false
+    }
 
     stmt: rawptr
     metadata: Metadata
     context.allocator = mem.arena_allocator(&arena)
 
     if rc := sqlite3_prepare_v2(db, sql, -1, &stmt, nil); rc != SQLITE_OK {
-        wasm_protocol_send_tprintf("WASM panic!\n%v\n%v", sqlite3_errstr(rc), sqlite3_errmsg(db))
+        wasm_protocol_panic_printf("%v\n%v", sqlite3_errstr(rc), sqlite3_errmsg(db))
         return
     }
     defer _ = sqlite3_finalize(stmt)
 
     column_count := sqlite3_column_count(stmt)
-    temp_value_map := make(map[u64]SQLITE_SECTION_BLOB, capacity = max_rows, allocator = context.temp_allocator)
+
 
     hdr, _ := new(HEADER)
     column_names := make([]SQLITE_SECTION_BLOB, column_count)
@@ -114,12 +129,7 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, m
     sb, sb_err := strings.builder_make(0, remaining)
 
     if sb_err != .None {
-        wasm_protocol_panic_printf(
-            "arena_left:%v\ncap:%v\nsb_err:%v",
-            len(arena.data) - arena.offset,
-            remaining,
-            sb_err,
-        )
+        wasm_protocol_panic_printf("string builder error %v", sb_err)
         return
     }
     metadata.offset = arena.offset
@@ -141,7 +151,7 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, m
         }
     }
 
-
+    blob_section_length: int
     i: i32
     for sqlite3_step(stmt) == SQLITE_ROW {
         for j: i32 = 0; j < column_count; j += 1 {
@@ -156,18 +166,21 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, m
                         v = {f = sqlite3_column_double(stmt, j)},
                     }
             case .TEXT, .BLOB:
-                len := sqlite3_column_bytes(stmt, j)
-                value_bytes := slice.bytes_from_ptr(sqlite3_column_blob(stmt, j), int(len))
+                column_len := sqlite3_column_bytes(stmt, j)
+                value_bytes := slice.bytes_from_ptr(sqlite3_column_blob(stmt, j), int(column_len))
                 hs := xxhash.XXH3_64_with_seed(value_bytes, u64(value_type))
-                blob_info, value_found := temp_value_map[hs]
 
-                if value_found {
-                    section_bytes := sb.buf[blob_info.offset:][:blob_info.len]
+                blob_entry, blob_index, blob_found := dedup_find(sa.slice(&dedup), hs)
+                blob_info := blob_entry.section_blob
+                if blob_found {
+                    section_bytes := buffer[blob_info.offset:][:blob_info.len]
+
                     if bytes.equal(value_bytes, section_bytes) {
                         section_value = {
                             tag = value_type,
                             v = {b = blob_info},
                         }
+                        dedup.data[blob_index] = blob_entry
                     } else {
                         write_offset := strings.builder_len(sb)
                         bytes_written, err := strings.write_bytes(&sb, value_bytes)
@@ -175,23 +188,36 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, m
                             wasm_protocol_panic_printf("Data buffer out of memory")
                             return
                         }
+                        blob_info = {
+                            offset = i32(write_offset + hdr.blob_section_offset),
+                            len    = i32(bytes_written),
+                        }
                         section_value = {
                             tag = value_type,
-                            v = {b = {offset = i32(write_offset + hdr.blob_section_offset), len = i32(bytes_written)}},
+                            v = {b = blob_info},
                         }
+                        blob_section_length += bytes_written
                     }
                 } else {
+
                     write_offset := strings.builder_len(sb)
                     bytes_written, err := strings.write_bytes(&sb, value_bytes)
                     if err != .None {
                         wasm_protocol_panic_printf("Data buffer out of memory")
                         return
                     }
+                    blob_info = {
+                        offset = i32(write_offset + hdr.blob_section_offset),
+                        len    = i32(bytes_written),
+                    }
                     section_value = {
                         tag = value_type,
-                        v = {b = {offset = i32(write_offset + hdr.blob_section_offset), len = i32(bytes_written)}},
+                        v = {b = blob_info},
                     }
-                    temp_value_map[hs] = blob_info
+                    blob_entry.hash = hs
+                    blob_entry.section_blob = blob_info
+                    blob_section_length += bytes_written
+                    sa.append_elem(&dedup, blob_entry)
                 }
             case .NULL:
             }
@@ -200,19 +226,19 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, m
         i += 1
         if i == max_rows do break
     }
+
     hdr.row_count = int(i)
-    metadata.row_count = int(i)
     metadata.blob_section_len = arena.offset - hdr.blob_section_offset
     metadata.value_section_len = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(raw_data(values.tag))))
-    metadata.cashed_entries = len(temp_value_map)
-    if data, err := json.marshal(metadata, allocator = context.temp_allocator); err == nil {
-        write_offset := strings.builder_len(sb)
-        bytes_written, err := strings.write_bytes(&sb, data)
-        hdr.json_metadata = {
-            offset = i32(write_offset + hdr.blob_section_offset),
-            len    = i32(bytes_written),
-        }
+    data, _ := json.marshal(metadata, allocator = context.temp_allocator)
+    write_offset := strings.builder_len(sb)
+    bytes_written, err := strings.write_bytes(&sb, data)
+    hdr.json_metadata = {
+        offset = i32(write_offset + hdr.blob_section_offset),
+        len    = i32(bytes_written),
     }
+    blob_section_length += bytes_written
+    hdr.blob_section_length = blob_section_length
 
     return true
 }
