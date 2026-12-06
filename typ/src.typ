@@ -8,7 +8,7 @@
 //   12  offset of SQLITE_SECTION_BLOB[] (column names)
 //   16  offset of tag/value section
 //   20  offset of text/blob tail
-#let parse_header(byte_data) = {
+#let _parse_header(byte_data) = {
   let hdr = (:)
   hdr.kind = int.from-bytes(byte_data.slice(0, count: 4))
   hdr.column_count = int.from-bytes(byte_data.slice(4, count: 4))
@@ -16,7 +16,8 @@
   hdr.columns_section_offset = int.from-bytes(byte_data.slice(12, count: 4))
   hdr.tag_value_section_offset = int.from-bytes(byte_data.slice(16, count: 4))
   hdr.blob_section_offset = int.from-bytes(byte_data.slice(20, count: 4))
-  let metadata = byte_data.slice(24, count: 8)
+  hdr.blob_length=int.from-bytes(byte_data.slice(24, count: 4))
+  let metadata = byte_data.slice(28, count: 8)
   hdr.metedata = json(byte_data.slice(
     int.from-bytes(metadata.slice(0, count: 4)),
     count: int.from-bytes(metadata.slice(4, count: 4)),
@@ -25,7 +26,7 @@
 }
 
 #let parse_query_output(byte_data) = {
-  let hdr = parse_header(byte_data)
+  let hdr = _parse_header(byte_data)
   let C = hdr.column_count
   let R = hdr.row_count
   // ---- column names ----
