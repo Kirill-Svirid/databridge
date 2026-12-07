@@ -59,6 +59,7 @@ HEADER :: struct {
     kind: HEADER_KIND,
     column_count, row_count: int,
     column_section_offset: int,
+    tag_section_offset: int,
     value_section_offset: int,
     blob_section_offset: int,
     blob_section_length: int,
@@ -89,7 +90,6 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, m
         row_count: int,
         value_section_len: int,
         blob_section_len: int,
-        offset: int,
     }
 
     Blob_Entry :: struct {
@@ -132,13 +132,13 @@ query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, m
         wasm_protocol_panic_printf("string builder error %v", sb_err)
         return
     }
-    metadata.offset = arena.offset
+    
     hdr.kind = .table
     hdr.column_count = int(column_count)
     hdr.column_section_offset = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
-    hdr.value_section_offset = int(uintptr(rawptr(raw_data(values.tag))) - uintptr(rawptr(hdr)))
+    hdr.tag_section_offset = int(uintptr(rawptr(raw_data(values.tag))) - uintptr(rawptr(hdr)))
+    hdr.value_section_offset = int(uintptr(rawptr(raw_data(values.v))) - uintptr(rawptr(hdr)))
     hdr.blob_section_offset = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(hdr)))
-
 
     for j: i32 = 0; j < column_count; j += 1 {
         column_name := string(cstring(sqlite3_column_name(stmt, j)))

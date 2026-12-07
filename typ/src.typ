@@ -14,10 +14,11 @@
   hdr.column_count = int.from-bytes(byte_data.slice(4, count: 4))
   hdr.row_count = int.from-bytes(byte_data.slice(8, count: 4))
   hdr.columns_section_offset = int.from-bytes(byte_data.slice(12, count: 4))
-  hdr.tag_value_section_offset = int.from-bytes(byte_data.slice(16, count: 4))
-  hdr.blob_section_offset = int.from-bytes(byte_data.slice(20, count: 4))
-  hdr.blob_length=int.from-bytes(byte_data.slice(24, count: 4))
-  let metadata = byte_data.slice(28, count: 8)
+  hdr.tag_section_offset = int.from-bytes(byte_data.slice(16, count: 4))
+  hdr.value_section_offset = int.from-bytes(byte_data.slice(20, count: 4))
+  hdr.blob_section_offset = int.from-bytes(byte_data.slice(24, count: 4))
+  hdr.blob_length=int.from-bytes(byte_data.slice(28, count: 4))
+  let metadata = byte_data.slice(32, count: 8)
   hdr.metedata = json(byte_data.slice(
     int.from-bytes(metadata.slice(0, count: 4)),
     count: int.from-bytes(metadata.slice(4, count: 4)),
@@ -40,12 +41,9 @@
 
   let data = columns.map(name => (name, (none,) * R)).to-dict()
 
-  // ---- tag/value section ----
-  // Values are column-major: index = row * C + col.
-  //   tags:   u32 × (R * C)
-  //   values: u64 × (R * C)
-  let tags_base = hdr.tag_value_section_offset
-  let values_base_aligned = calc.div-euclid((tags_base + R * C * 4) + 7, 8) * 8
+  
+  let tags_base = hdr.tag_section_offset
+  let values_base_aligned = hdr.value_section_offset
 
   for j in range(C) {
     for i in range(R) {
@@ -80,7 +78,7 @@
 }
 
 
-#let bytes_array_of_int(byte_data, base: 8) = {
+#let bytes_array_of_int(byte_data, base: 4) = {
   let size = int((byte_data.len()) / base)
   let chunk
   let result = ()
