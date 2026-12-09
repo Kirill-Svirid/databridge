@@ -5,16 +5,9 @@ foreign import sqlite3 "bin/sqlite3_wasm.o"
 import "core:mem"
 
 
-MemState :: struct {
-    data: []u8,
-    initialized: bool,
-    // transition: bool,
-}
-
-
 sqlite_initialized: bool
 
-// Typst protocol — set once 
+// Typst protocol — set once
 typst_call_transition: bool
 
 
@@ -73,6 +66,7 @@ SQLITE_DESERIALIZE_FREEONCLOSE :: 0x00000001
 SQLITE_DESERIALIZE_READONLY :: 0x00000002
 SQLITE_NOMEM :: 7
 SQLITE_READONLY :: 8
+SQLITE_FULL :: 13
 SQLITE_DONE :: 101
 SQLITE_IOERR_SHORT_READ :: 522
 SQLITE_NOTFOUND :: 12
@@ -119,10 +113,10 @@ sqlite3_os_init :: proc "contextless" () -> i32 {
 }
 
 @(export)
-sqlite3_os_end :: proc "contextless" () -> i32 {return 0}
+sqlite3_os_end :: proc "contextless" () -> i32 { return 0 }
 
 init_sqlite :: proc() -> (result: bool) {
-    if sqlite_mem_state.initialized {return true}
+    if sqlite_mem_state.initialized { return true }
     rc := sqlite3_initialize()
     if rc != SQLITE_OK {
         wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
@@ -139,12 +133,12 @@ init_sqlite :: proc() -> (result: bool) {
 
 
 open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
-    if !init_sqlite() {return}
+    if !init_sqlite() { return }
     sqlite_mem_state.data = data
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
     if rc != SQLITE_OK {
         wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
-        if db != nil {_ = sqlite3_close(db)}
+        if db != nil { _ = sqlite3_close(db) }
         return
     }
     return db, true
@@ -152,12 +146,12 @@ open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
 
 
 load_database :: proc(data: []byte, transition: bool = false) -> (db: rawptr, result: bool) {
-    if !init_sqlite() {return}
+    if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_buffer[:]
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
     if rc != SQLITE_OK {
         wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
-        if db != nil {_ = sqlite3_close(db)}
+        if db != nil { _ = sqlite3_close(db) }
         return
     }
     sqlite_mem_state.initialized = true
@@ -167,13 +161,13 @@ load_database :: proc(data: []byte, transition: bool = false) -> (db: rawptr, re
 
 
 open_database_static :: proc() -> (db: rawptr, result: bool) {
-    if !init_sqlite() {return}
-    if !typst_call_transition {return}
+    if !init_sqlite() { return }
+    if !typst_call_transition { return }
     sqlite_mem_state.data = sqlite_db_buffer[:]
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
     if rc != SQLITE_OK {
         wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
-        if db != nil {_ = sqlite3_close(db)}
+        if db != nil { _ = sqlite3_close(db) }
         return
     }
     return db, true
