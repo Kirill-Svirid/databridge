@@ -237,7 +237,7 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
 
 
 @(export)
-db_static_query :: proc "contextless" (query_len: i32, max_rows_len: i32) -> i32 {
+db_static_query :: proc "contextless" (query_arglen: i32, max_rows_arglen: i32) -> i32 {
     context = runtime.default_context()
     temp_arena: mem.Arena
     mem.arena_init(&temp_arena, temp_buf[:])
@@ -246,8 +246,8 @@ db_static_query :: proc "contextless" (query_len: i32, max_rows_len: i32) -> i32
     input_buf := make([]byte, 4 * mem.Kilobyte, context.temp_allocator)
     wasm_minimal_protocol_write_args_to_buffer(raw_data(input_buf[:]))
 
-    query := strings.string_from_ptr(raw_data(input_buf[:]), int(query_len))
-    max_rows, max_rows_ok := endian.get_i32(input_buf[query_len:][:max_rows_len], .Little)
+    query := strings.string_from_ptr(raw_data(input_buf[:]), int(query_arglen))
+    max_rows, max_rows_ok := endian.get_i32(input_buf[query_arglen:][:max_rows_arglen], .Little)
     if !max_rows_ok {
         wasm_protocol_panic_printf("max_row must be a positive number")
         return 1
