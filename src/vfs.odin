@@ -261,4 +261,6 @@ mem_file_control :: proc "contextless" (f: ^sqlite3_file, op: i32, arg: rawptr) 
 
 mem_sector_size :: proc "contextless" (f: ^sqlite3_file) -> i32 { return 4096 }
 
-mem_device_characteristics :: proc "contextless" (f: ^sqlite3_file) -> i32 { return SQLITE_IOCAP_IMMUTABLE }
+mem_device_characteristics :: proc "contextless" (f: ^sqlite3_file) -> i32 {
+    return SQLITE_IOCAP_IMMUTABLE
+}

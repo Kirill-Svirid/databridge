@@ -6,7 +6,6 @@ import sa "core:container/small_array"
 import "core:encoding/endian"
 import "core:encoding/json"
 import "core:fmt"
-import "core:hash"
 import "core:hash/xxhash"
 import "core:mem"
 import "core:slice"
@@ -77,7 +76,7 @@ arena_buf: [8 * mem.Megabyte]byte
 temp_buf: [0.5 * mem.Megabyte]byte
 
 
-query_sqlite_and_build_arena :: proc(db: rawptr, sql: cstring, buffer: []byte, max_rows: i32) -> (ok: bool) {
+query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_rows: i32) -> (ok: bool) {
 
     Metadata :: struct {
         row_count: int,
@@ -275,7 +274,7 @@ db_static_query :: proc "contextless" (query_len: i32, max_rows_len: i32) -> i32
     csb := strings.builder_from_slice(cbuf[:])
     fmt.sbprint(&csb, query)
     cquery := strings.to_cstring(&csb)
-    if !query_sqlite_and_build_arena(db, cquery, arena_buf[:], max_rows) {
+    if !query_sqlite_into_buffer(db, cquery, arena_buf[:], max_rows) {
         return 1
     }
 
