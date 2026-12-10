@@ -183,7 +183,7 @@ vfs_get_last_error :: proc "contextless" (vfs: ^sqlite3_vfs, n: i32, out: cstrin
 malloc :: proc "contextless" (size: u32) -> rawptr {
     aligned := (uintptr(size) + 7) &~ 7
     if aligned > uintptr(len(heap.buf)) - heap.offset {
-        trace_str("malloc nil")
+        trace_appendf("malloc nil")
         return nil
     }
     p := rawptr(&heap.buf[heap.offset])
