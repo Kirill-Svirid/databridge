@@ -1,6 +1,5 @@
 package main
 
-import "core:slice"
 foreign import sqlite3 "bin/sqlite3_wasm.o"
 import "core:mem"
 
@@ -11,10 +10,18 @@ sqlite_initialized: bool
 typst_call_transition: bool
 
 
-// sqlite_db_local :: #load("assets/sample.db3", []byte)
-sqlite_db_buffer: [16 * mem.Megabyte]byte // Load db into this buffer
+sqlite_db: rawptr
+sqlite_db_mode: SQLITE_MODE
 sqlite_mem_state: MemState
+sqlite_db_backing_buffer: [16 * mem.Megabyte]byte // Load db into this buffer
+// sqlite_quirk_buffer_test: [32]byte
 
+SQLITE_MODE :: enum {
+    VOID,
+    DYNAMIC,
+    STATIC_PENDING,
+    STATIC_FINALIZED,
+}
 
 @(default_calling_convention = "c")
 foreign sqlite3 {
@@ -32,6 +39,14 @@ foreign sqlite3 {
     sqlite3_errstr :: proc(rc: i32) -> cstring ---
 
     sqlite3_db_readonly :: proc(db: rawptr, zDbName: cstring) -> i32 ---
+    sqlite3_db_name :: proc(db: rawptr, N: i32) -> cstring ---
+    sqlite3_db_status :: proc(db: rawptr, op: i32, pCur: ^i32, pHiwtr: ^i32, resetFlg: i32) -> i32 ---
+    sqlite3_db_filename :: proc(db: rawptr, zDbName: cstring) -> cstring ---
+    sqlite3_table_column_metadata :: proc(db: rawptr, zDbName: cstring, zTableName: cstring, zColumnName: cstring, pzDataType: ^cstring, pzCollSeq: ^cstring, pNotNull: ^i32, pPrimaryKey: ^i32, pAutoinc: ^i32) -> i32 ---
+
+    // Transaction state of a schema (0=idle, 1=read txn, 2=write txn)
+    sqlite3_txn_state :: proc(db: rawptr, zSchema: cstring) -> i32 ---
+
 
     // ---- one-shot execution ----
     sqlite3_exec :: proc(db: rawptr, sql: cstring, cb: rawptr, arg: rawptr, errmsg: ^cstring) -> i32 ---
@@ -170,61 +185,63 @@ init_sqlite :: proc() -> (result: bool) {
         trace_appendf("SQL panic!\n%v\n%v", sqlite3_errstr(rc), #location())
         return
     }
-
-    // if sqlite3_vfs_register(&mem_vfs, 1) != SQLITE_OK {
-    //     trace_appendf("SQL panic!\n%v\n%v", sqlite3_errstr(rc), #location())
-    //     return
-    // }
+    trace_appendf("%v\n", #procedure)
     sqlite_mem_state.initialized = true
     return true
 }
 
 
-open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
+create_emtpty_database :: proc() -> (db: rawptr, result: bool) {
+    if sqlite_db_mode != .VOID { return }
     if !init_sqlite() { return }
-    sqlite_mem_state.data = data
-    sqlite_mem_state.size = uint(len(data))
-    sqlite_mem_state.cap = uint(len(sqlite_db_buffer)) // 16 MB, writable headroom
-    trace_appendf("Before open_v2:db[0..20]=%v\n", sqlite_mem_state.data[:20])
-    rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
+    sqlite_mem_state.data = sqlite_db_backing_buffer[:]
+    sqlite_mem_state.cap = uint(len(sqlite_db_backing_buffer))
+    sqlite_db_mode = .STATIC_PENDING
+    // rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
+    rc := sqlite3_open_v2("", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
     if rc != SQLITE_OK {
-        trace_appendf("SQL panic!\n%v\n%v", sqlite3_errstr(rc), #location())
+        trace_appendf("%v panic!\n%v\n%v", #procedure, sqlite3_errstr(rc), #location())
         if db != nil { _ = sqlite3_close(db) }
+
         return
     }
     return db, true
 }
 
 
-load_database :: proc(data: []byte, transition: bool = false) -> (db: rawptr, result: bool) {
+// open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
+//     if !init_sqlite() { return }
+//     sqlite_mem_state.data = data
+//     sqlite_mem_state.size = uint(len(data))
+//     sqlite_mem_state.cap = uint(len(sqlite_db_backing_buffer))
+//     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem_vfs")
+//     if rc != SQLITE_OK {
+//         trace_appendf("%v panic!\n%v\n%v", #procedure, sqlite3_errstr(rc), #location())
+//         if db != nil { _ = sqlite3_close(db) }
+//         return
+//     }
+//     return db, true
+// }
+
+
+load_database :: proc(data: []byte, transition: bool = false) -> (result: bool) {
     if !init_sqlite() { return }
-    sqlite_mem_state.data = sqlite_db_buffer[:]
-    trace_appendf("Before open_v2:db[0..20]=%v\n", sqlite_mem_state.data[:20])
-    rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
+    sqlite_mem_state.data = sqlite_db_backing_buffer[:]
     sqlite_mem_state.size = uint(len(data))
-    sqlite_mem_state.cap = uint(len(sqlite_db_buffer)) // 16 MB, writable headroom
-    if rc != SQLITE_OK {
-        trace_appendf("SQL panic!\n%v\n", sqlite3_errstr(rc), #location())
-        if db != nil { _ = sqlite3_close(db) }
-        return
-    }
-    sqlite_mem_state.initialized = true
-    typst_call_transition = transition
-    return db, true
+    sqlite_mem_state.cap = uint(len(sqlite_db_backing_buffer))
+    return true
 }
 
 
 open_database_static :: proc() -> (db: rawptr, result: bool) {
     if !init_sqlite() { return }
-    if !typst_call_transition { return }
-    sqlite_mem_state.data = sqlite_db_buffer[:]
+    sqlite_mem_state.data = sqlite_db_backing_buffer[:]
     if sqlite_mem_state.size == 0 || sqlite_mem_state.cap == 0 {
         trace_appendf("Mem state size error:%v\n", #location())
-
     }
-    rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
+    rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem_vfs")
     if rc != SQLITE_OK {
-        trace_appendf("SQL panic!\n%v\n%v", sqlite3_errstr(rc), #location())
+        trace_appendf("%v panic!\n%v\n%v", #procedure, sqlite3_errstr(rc), #location())
         if db != nil { _ = sqlite3_close(db) }
         return
     }

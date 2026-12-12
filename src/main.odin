@@ -98,15 +98,14 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
     context.allocator = mem.arena_allocator(&arena)
     trace_appendf("prep db=%v ro=%v\n", db, sqlite3_db_readonly(db, "main"))
     trace_appendf("sql=[%s]\n", sql)
+
     if rc := sqlite3_prepare_v2(db, sql, -1, &stmt, nil); rc != SQLITE_OK {
         trace_appendf("%v\n%v\n%v\n", sqlite3_errstr(rc), sqlite3_errmsg(db), #location())
         return
     }
-
     defer _ = sqlite3_finalize(stmt)
 
     column_count := sqlite3_column_count(stmt)
-
 
     hdr, _ := new(HEADER)
     column_names := make([]SQLITE_SECTION_BLOB, column_count)
@@ -119,7 +118,6 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
         trace_appendf("string builder error %v", sb_err)
         return
     }
-
     hdr.kind = .table
     hdr.column_count = int(column_count)
     hdr.column_section_offset = int(uintptr(rawptr(raw_data(column_names[:]))) - uintptr(rawptr(hdr)))
@@ -141,9 +139,12 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
     blob_section_written: int
     value_section_written: int
     i: i32
+
+
     for {
         step_rc := sqlite3_step(stmt)
-        if step_rc == SQLITE_DONE do break
+        trace_appendf("Step value %v: %v in %v", step_rc, #location(), #procedure)
+        if step_rc != SQLITE_ROW do break
         for j: i32 = 0; j < column_count; j += 1 {
             section_value: SQLITE_VALUE
             switch value_type := sqlite3_column_type(stmt, j); value_type {
@@ -237,10 +238,16 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
     blob_section_written += bytes_written
     hdr.blob_section_length = blob_section_written
 
-    trace_appendf("%#v\n", hdr)
+    // trace_reset()
+    // trace_appendf("%#v\n", hdr)
     trace_appendf("%#v\n", metadata)
-    // trace_appendf("%v", string( sb.buf[:hdr.blob_section_length]))
+    trace_appendf("%v", string(sb.buf[:hdr.blob_section_length]))
     // if true { return }
+
+    // if true {
+    //     trace_appendf("Check %v in %v", #location(), #procedure)
+    //     return
+    // }
 
     return true
 }
@@ -248,6 +255,7 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
 
 @(export)
 db_static_query :: proc "contextless" (query_arglen: i32, max_rows_arglen: i32) -> i32 {
+
     context = runtime.default_context()
     temp_arena: mem.Arena
     mem.arena_init(&temp_arena, temp_buf[:])
@@ -267,28 +275,94 @@ db_static_query :: proc "contextless" (query_arglen: i32, max_rows_arglen: i32) 
         return 1
     }
 
-    if !init_sqlite() { return 1 }
+    // if !init_sqlite() { return 1 }
 
 
-    if !typst_call_transition {
-        trace_appendf("SQL panic! In order to call this function db bytes must be loaded before call!")
+    if sqlite_db_mode != .STATIC_FINALIZED {
+        trace_appendf("In order to call this function database must be finalized. Call <db_plugin>.finalize")
         return 1
     }
 
 
-    db, ok := open_database_static()
-    defer _ = sqlite3_close(db)
+    // db := transmute(rawptr)sqlite_db
+    if sqlite_db == nil {
+        trace_appendf("DB is nil")
+        return 1
+    }
+
+
+    // sqlite_db, ok := open_database_static()
+    // defer _ = sqlite3_close(sqlite_db)
     err_msg, err_str: string
+
 
     cbuf: [256]byte
     csb := strings.builder_from_slice(cbuf[:])
     fmt.sbprint(&csb, query)
     cquery := strings.to_cstring(&csb)
-    if !query_sqlite_into_buffer(db, cquery, arena_buf[:], max_rows) {
+    mem.zero_slice(arena_buf[:])
+
+
+    if !query_sqlite_into_buffer(sqlite_db, cquery, arena_buf[:], max_rows) {
         return 1
     }
 
     wasm_protocol_send_bytes(arena_buf[:])
+    return 0
+}
+
+
+QRY_CREATE_TABLE :: `CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, 
+        name TEXT NOT NULL, 
+        email TEXT UNIQUE, 
+        age INTEGER
+        );`
+
+QRY_SCHEMA :: `SELECT * FROM sqlite_schema 
+WHERE type = 'table' AND name NOT LIKE 'sqlite_%';`
+
+
+@(export)
+execute_static_query :: proc "contextless" (exec_query_arglen: i32) -> i32 {
+    trace_appendf("%v\n", #procedure)
+
+    if len(arena_buf) <= exec_query_arglen {
+        trace_appendf("query overflow %v", #location())
+        return 1
+    }
+    context = runtime.default_context()
+    temp_arena: mem.Arena
+    mem.arena_init(&temp_arena, temp_buf[:])
+    context.temp_allocator = mem.arena_allocator(&temp_arena)
+    err_buf := make([]byte, 4 * mem.Kilobyte, context.temp_allocator)
+    cstr_err := cstring(rawptr(raw_data(err_buf)))
+
+    mem.zero_slice(arena_buf[:])
+    wasm_minimal_protocol_write_args_to_buffer(raw_data(arena_buf[:]))
+    exec_query := strings.string_from_ptr(raw_data(arena_buf[:]), int(exec_query_arglen))
+
+    exec_query_c := strings.unsafe_string_to_cstring(exec_query)
+
+    ok: bool
+    if sqlite_db == nil {
+        sqlite_db, ok = create_emtpty_database()
+        trace_appendf("db created\n")
+    }
+
+
+    rc := sqlite3_exec(sqlite_db, exec_query_c, nil, nil, &cstr_err)
+    if rc != SQLITE_OK {
+        trace_appendf("%v %v\n", sqlite3_errstr(rc), sqlite3_errmsg(sqlite_db))
+        return 1
+    }
+
+    rc = sqlite3_table_column_metadata(sqlite_db, "main", "users", nil, nil, nil, nil, nil, nil)
+    trace_appendf("users exists rc=%v\n", rc)
+
+    rc = sqlite3_table_column_metadata(sqlite_db, "main", "items", nil, nil, nil, nil, nil, nil)
+    trace_appendf("items exists rc=%v\n", rc)
+    
     return 0
 }
 
@@ -304,20 +378,40 @@ load_db_transition :: proc "contextless" (db_len: i32) -> i32 {
     context.temp_allocator = mem.arena_allocator(&temp_arena)
     context.allocator = mem.arena_allocator(&result_arena)
 
-    if db_len > len(sqlite_db_buffer) {
+    if db_len > len(sqlite_db_backing_buffer) {
         wasm_protocol_send_tprintf("WASM error. DB size is too large")
         return 1
     }
 
-    wasm_minimal_protocol_write_args_to_buffer(raw_data(sqlite_db_buffer[:]))
-    sqlite_db_bytes := sqlite_db_buffer[:db_len]
-
+    wasm_minimal_protocol_write_args_to_buffer(raw_data(sqlite_db_backing_buffer[:]))
+    sqlite_db_bytes := sqlite_db_backing_buffer[:db_len]
+    // sqlite_db = rawptr(raw_data(sqlite_db_bytes[:]))
 
     if !init_sqlite() { return 1 }
-    _, ok := load_database(sqlite_db_bytes, true)
+
+    ok := load_database(sqlite_db_bytes, true)
+
+    sqlite_db, ok = open_database_static()
+
     if !ok do return 1
+    sqlite_db_mode = .STATIC_PENDING
+
     return 0
 }
 
+
+@(export)
+finalize :: proc "contextless" () -> (result: i32) {
+    switch sqlite_db_mode {
+    case .VOID, .DYNAMIC:
+        trace_appendf("DB is not initialized or loaded. Mode: %v", sqlite_db_mode)
+        result = 1
+    case .STATIC_PENDING:
+        sqlite_db_mode = .STATIC_FINALIZED
+        return 0
+    case .STATIC_FINALIZED: return
+    }
+    return
+}
 
 main :: proc() {  }

@@ -112,7 +112,7 @@ init_vfs :: proc "contextless" () {
         iVersion      = 1,
         szOsFile      = i32(size_of(MemFile)),
         mxPathname    = 256,
-        zName         = "mem",
+        zName         = "mem_vfs",
         pAppData      = &sqlite_mem_state,
         xOpen         = vfs_open,
         xDelete       = vfs_delete,
@@ -136,6 +136,7 @@ vfs_open :: proc "contextless" (
 ) -> i32 {
 
     trace_appendf("open name=%s flags=%v\n", name, flags)
+    trace_appendf("vfs_open flags_in=%v flags_out=%v\n", flags, flags & 7)
     n := ([^]u8)(rawptr(name))
     len := 0
     for n[len] != 0 { len += 1 }
@@ -256,6 +257,7 @@ mem_close :: proc "contextless" (f: ^sqlite3_file) -> i32 { return SQLITE_OK }
 
 
 mem_write :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, off: i64) -> i32 {
+    trace_appendf("write off=%v amt=%v\n", off, amt)
     m := (^MemFile)(f)
     o := uint(off)
     n := uint(amt)
@@ -264,7 +266,7 @@ mem_write :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, off: i
     src := ([^]u8)(buf)
     for i in 0 ..< n { dst[o + i] = src[i] }
     if o + n > m.size { m.size = o + n }
-    trace_appendf("%v\n", #procedure)
+    // trace_appendf("%v\n", #procedure)
     return SQLITE_OK
 }
 
