@@ -31,6 +31,8 @@ foreign sqlite3 {
     sqlite3_errmsg :: proc(db: rawptr) -> cstring ---
     sqlite3_errstr :: proc(rc: i32) -> cstring ---
 
+    sqlite3_db_readonly :: proc(db: rawptr, zDbName: cstring) -> i32 ---
+
     // ---- one-shot execution ----
     sqlite3_exec :: proc(db: rawptr, sql: cstring, cb: rawptr, arg: rawptr, errmsg: ^cstring) -> i32 ---
 
@@ -60,16 +62,45 @@ foreign sqlite3 {
 }
 
 
-SQLITE_OK :: 0
-SQLITE_ROW :: 100
 SQLITE_DESERIALIZE_FREEONCLOSE :: 0x00000001
 SQLITE_DESERIALIZE_READONLY :: 0x00000002
-SQLITE_NOMEM :: 7
-SQLITE_READONLY :: 8
-SQLITE_FULL :: 13
-SQLITE_DONE :: 101
 SQLITE_IOERR_SHORT_READ :: 522
-SQLITE_NOTFOUND :: 12
+
+
+SQLITE_OK :: 0 /* Successful result */
+/* beginning-of-error-codes */
+SQLITE_ERROR :: 1 /* Generic error */
+SQLITE_INTERNAL :: 2 /* Internal logic error in SQLite */
+SQLITE_PERM :: 3 /* Access permission denied */
+SQLITE_ABORT :: 4 /* Callback routine requested an abort */
+SQLITE_BUSY :: 5 /* The database file is locked */
+SQLITE_LOCKED :: 6 /* A table in the database is locked */
+SQLITE_NOMEM :: 7 /* A malloc() failed */
+SQLITE_READONLY :: 8 /* Attempt to write a readonly database */
+SQLITE_INTERRUPT :: 9 /* Operation terminated by sqlite3_interrupt()*/
+SQLITE_IOERR :: 10 /* Some kind of disk I/O error occurred */
+SQLITE_CORRUPT :: 11 /* The database disk image is malformed */
+SQLITE_NOTFOUND :: 12 /* Unknown opcode in sqlite3_file_control() */
+SQLITE_FULL :: 13 /* Insertion failed because database is full */
+SQLITE_CANTOPEN :: 14 /* Unable to open the database file */
+SQLITE_PROTOCOL :: 15 /* Database lock protocol error */
+SQLITE_EMPTY :: 16 /* No content */
+SQLITE_SCHEMA :: 17 /* The database schema changed */
+SQLITE_TOOBIG :: 18 /* String or BLOB exceeds size limit */
+SQLITE_CONSTRAINT :: 19 /* Abort due to constraint violation */
+SQLITE_MISMATCH :: 20 /* Data type mismatch */
+SQLITE_MISUSE :: 21 /* Library used incorrectly */
+SQLITE_NOLFS :: 22 /* Uses OS features not supported on host */
+SQLITE_AUTH :: 23 /* Authorization denied */
+SQLITE_FORMAT :: 24 /* Not used */
+SQLITE_RANGE :: 25 /* 2nd parameter to sqlite3_bind out of range */
+SQLITE_NOTADB :: 26 /* File opened that is not a database file */
+SQLITE_NOTICE :: 27 /* Notifications from sqlite3_log() */
+SQLITE_WARNING :: 28 /* Warnings from sqlite3_log() */
+SQLITE_MOVED :: 29 /* Internal use only:  Cursor moved */
+SQLITE_ROW :: 100 /* sqlite3_step() has another row ready */
+SQLITE_DONE :: 101 /* sqlite3_step() has finished executing */
+/* end-of-error-codes */
 
 
 SQLITE_OPEN_READONLY :: 0x00000001
@@ -136,14 +167,14 @@ init_sqlite :: proc() -> (result: bool) {
     if sqlite_mem_state.initialized { return true }
     rc := sqlite3_initialize()
     if rc != SQLITE_OK {
-        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
+        trace_appendf("SQL panic!\n%v\n%v", sqlite3_errstr(rc), #location())
         return
     }
 
-    if sqlite3_vfs_register(&mem_vfs, 1) != SQLITE_OK {
-        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
-        return
-    }
+    // if sqlite3_vfs_register(&mem_vfs, 1) != SQLITE_OK {
+    //     trace_appendf("SQL panic!\n%v\n%v", sqlite3_errstr(rc), #location())
+    //     return
+    // }
     sqlite_mem_state.initialized = true
     return true
 }
@@ -152,9 +183,12 @@ init_sqlite :: proc() -> (result: bool) {
 open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
     if !init_sqlite() { return }
     sqlite_mem_state.data = data
+    sqlite_mem_state.size = uint(len(data))
+    sqlite_mem_state.cap = uint(len(sqlite_db_buffer)) // 16 MB, writable headroom
+    trace_appendf("Before open_v2:db[0..20]=%v\n", sqlite_mem_state.data[:20])
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
     if rc != SQLITE_OK {
-        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
+        trace_appendf("SQL panic!\n%v\n%v", sqlite3_errstr(rc), #location())
         if db != nil { _ = sqlite3_close(db) }
         return
     }
@@ -165,9 +199,12 @@ open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
 load_database :: proc(data: []byte, transition: bool = false) -> (db: rawptr, result: bool) {
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_buffer[:]
+    trace_appendf("Before open_v2:db[0..20]=%v\n", sqlite_mem_state.data[:20])
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
+    sqlite_mem_state.size = uint(len(data))
+    sqlite_mem_state.cap = uint(len(sqlite_db_buffer)) // 16 MB, writable headroom
     if rc != SQLITE_OK {
-        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
+        trace_appendf("SQL panic!\n%v\n", sqlite3_errstr(rc), #location())
         if db != nil { _ = sqlite3_close(db) }
         return
     }
@@ -181,9 +218,13 @@ open_database_static :: proc() -> (db: rawptr, result: bool) {
     if !init_sqlite() { return }
     if !typst_call_transition { return }
     sqlite_mem_state.data = sqlite_db_buffer[:]
+    if sqlite_mem_state.size == 0 || sqlite_mem_state.cap == 0 {
+        trace_appendf("Mem state size error:%v\n", #location())
+
+    }
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem")
     if rc != SQLITE_OK {
-        wasm_protocol_send_tprintf("WASM panic!\n%v", sqlite3_errstr(rc))
+        trace_appendf("SQL panic!\n%v\n%v", sqlite3_errstr(rc), #location())
         if db != nil { _ = sqlite3_close(db) }
         return
     }

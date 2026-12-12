@@ -20,15 +20,6 @@ foreign typst_env {
 }
 
 
-wasm_protocol_panic_printf :: proc(format: string, args: ..any, newline := false) {
-    str: strings.Builder
-    strings.builder_init(&str, context.temp_allocator)
-    fmt.sbprint(&str, "Wasm panic!\n")
-    fmt.sbprintf(&str, format, ..args, newline = newline)
-    wasm_minimal_protocol_send_result_to_host(raw_data(str.buf), i32(strings.builder_len(str)))
-}
-
-
 wasm_protocol_send_tprintf :: proc(format: string, args: ..any, newline := false) {
     str := fmt.tprintf(format, ..args, newline = newline)
     wasm_minimal_protocol_send_result_to_host(rawptr(raw_data(transmute([]byte)str)), i32(len(str)))
@@ -72,7 +63,7 @@ SQLITE_VALUE :: struct {
 }
 
 
-arena_buf: [8 * mem.Megabyte]byte
+arena_buf: [4 * mem.Megabyte]byte
 temp_buf: [0.5 * mem.Megabyte]byte
 
 
@@ -80,8 +71,10 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
 
     Metadata :: struct {
         row_count: int,
-        value_section_len: int,
-        blob_section_len: int,
+        value_section_written: int,
+        blob_section_written: int,
+        value_section_filled: f64 `fmt:".4"`,
+        blob_section_filled: f64 `fmt:".4f"`,
     }
 
     Blob_Entry :: struct {
@@ -103,11 +96,13 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
     stmt: rawptr
     metadata: Metadata
     context.allocator = mem.arena_allocator(&arena)
-
+    trace_appendf("prep db=%v ro=%v\n", db, sqlite3_db_readonly(db, "main"))
+    trace_appendf("sql=[%s]\n", sql)
     if rc := sqlite3_prepare_v2(db, sql, -1, &stmt, nil); rc != SQLITE_OK {
-        wasm_protocol_panic_printf("%v\n%v", sqlite3_errstr(rc), sqlite3_errmsg(db))
+        trace_appendf("%v\n%v\n%v\n", sqlite3_errstr(rc), sqlite3_errmsg(db), #location())
         return
     }
+
     defer _ = sqlite3_finalize(stmt)
 
     column_count := sqlite3_column_count(stmt)
@@ -117,11 +112,11 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
     column_names := make([]SQLITE_SECTION_BLOB, column_count)
 
     values := make(#soa[]SQLITE_VALUE, length = column_count * max_rows)
-    remaining := len(arena.data) - arena.offset - 10 * mem.Kilobyte
-    sb, sb_err := strings.builder_make(0, remaining)
+    blob_remaining := len(arena.data) - arena.offset - 10 * mem.Kilobyte
+    sb, sb_err := strings.builder_make(0, blob_remaining)
 
     if sb_err != .None {
-        wasm_protocol_panic_printf("string builder error %v", sb_err)
+        trace_appendf("string builder error %v", sb_err)
         return
     }
 
@@ -143,9 +138,12 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
         }
     }
 
-    blob_section_length: int
+    blob_section_written: int
+    value_section_written: int
     i: i32
-    for sqlite3_step(stmt) == SQLITE_ROW {
+    for {
+        step_rc := sqlite3_step(stmt)
+        if step_rc == SQLITE_DONE do break
         for j: i32 = 0; j < column_count; j += 1 {
             section_value: SQLITE_VALUE
             switch value_type := sqlite3_column_type(stmt, j); value_type {
@@ -161,6 +159,7 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
                 column_len := sqlite3_column_bytes(stmt, j)
                 value_bytes := slice.bytes_from_ptr(sqlite3_column_blob(stmt, j), int(column_len))
                 hs := xxhash.XXH3_64_with_seed(value_bytes, u64(value_type))
+                trace_appendf("Value: %v\n", string(value_bytes))
 
                 blob_entry, blob_index, blob_found := dedup_find(sa.slice(&dedup), hs)
                 blob_info := blob_entry.section_blob
@@ -177,7 +176,7 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
                         write_offset := strings.builder_len(sb)
                         bytes_written, err := strings.write_bytes(&sb, value_bytes)
                         if err != .None {
-                            wasm_protocol_panic_printf("Data buffer out of memory")
+                            trace_appendf("Data buffer out of memory\n%v", #location())
                             return
                         }
                         blob_info = {
@@ -188,14 +187,13 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
                             tag = value_type,
                             v = {b = blob_info},
                         }
-                        blob_section_length += bytes_written
+                        blob_section_written += bytes_written
                     }
                 } else {
-
                     write_offset := strings.builder_len(sb)
                     bytes_written, err := strings.write_bytes(&sb, value_bytes)
                     if err != .None {
-                        wasm_protocol_panic_printf("Data buffer out of memory")
+                        trace_appendf("Data buffer out of memory\n%v", #location())
                         return
                     }
                     blob_info = {
@@ -208,29 +206,41 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
                     }
                     blob_entry.hash = hs
                     blob_entry.section_blob = blob_info
-                    blob_section_length += bytes_written
+                    blob_section_written += bytes_written
                     sa.append_elem(&dedup, blob_entry)
                 }
             case .NULL:
             }
             values[i * column_count + j] = section_value
+            value_section_written += size_of(section_value)
         }
         i += 1
         if i == max_rows do break
     }
 
+
     hdr.row_count = int(i)
-    metadata.blob_section_len = arena.offset - hdr.blob_section_offset
-    metadata.value_section_len = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(raw_data(values.tag))))
-    data, _ := json.marshal(metadata, allocator = context.temp_allocator)
+    // metadata.blob_section_len = arena.offset - hdr.blob_section_offset
+    metadata.row_count = int(i)
+    metadata.value_section_written = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(raw_data(values.tag))))
+    metadata.blob_section_written = blob_section_written
+    metadata.value_section_written = value_section_written
+    metadata.blob_section_filled = f64(blob_section_written) / f64(blob_remaining)
+    metadata.value_section_filled = f64(value_section_written) / f64(hdr.blob_section_offset - hdr.tag_section_offset)
+    json_data, _ := json.marshal(metadata, allocator = context.temp_allocator)
     write_offset := strings.builder_len(sb)
-    bytes_written, err := strings.write_bytes(&sb, data)
+    bytes_written, err := strings.write_bytes(&sb, json_data)
     hdr.json_metadata = {
         offset = i32(write_offset + hdr.blob_section_offset),
         len    = i32(bytes_written),
     }
-    blob_section_length += bytes_written
-    hdr.blob_section_length = blob_section_length
+    blob_section_written += bytes_written
+    hdr.blob_section_length = blob_section_written
+
+    trace_appendf("%#v\n", hdr)
+    trace_appendf("%#v\n", metadata)
+    // trace_appendf("%v", string( sb.buf[:hdr.blob_section_length]))
+    // if true { return }
 
     return true
 }
@@ -249,11 +259,11 @@ db_static_query :: proc "contextless" (query_arglen: i32, max_rows_arglen: i32) 
     query := strings.string_from_ptr(raw_data(input_buf[:]), int(query_arglen))
     max_rows, max_rows_ok := endian.get_i32(input_buf[query_arglen:][:max_rows_arglen], .Little)
     if !max_rows_ok {
-        wasm_protocol_panic_printf("max_row must be a positive number")
+        trace_appendf("max_row must be a positive number")
         return 1
     }
     if max_rows <= 0 {
-        wasm_protocol_panic_printf("max_row=[%v] must be greater than 0", max_rows)
+        trace_appendf("max_row=[%v] must be greater than 0", max_rows)
         return 1
     }
 
@@ -261,7 +271,7 @@ db_static_query :: proc "contextless" (query_arglen: i32, max_rows_arglen: i32) 
 
 
     if !typst_call_transition {
-        wasm_protocol_send_tprintf("WASM panic! In order to call this function db bytes must be loaded before call!")
+        trace_appendf("SQL panic! In order to call this function db bytes must be loaded before call!")
         return 1
     }
 
@@ -281,7 +291,6 @@ db_static_query :: proc "contextless" (query_arglen: i32, max_rows_arglen: i32) 
     wasm_protocol_send_bytes(arena_buf[:])
     return 0
 }
-
 
 
 @(export)

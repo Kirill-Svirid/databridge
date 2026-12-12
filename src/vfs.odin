@@ -1,5 +1,6 @@
 package main
 
+import "core:bytes"
 import "core:c"
 import "core:mem"
 
@@ -105,6 +106,7 @@ MemFile :: struct {
 mem_vfs: sqlite3_vfs
 vfs_initialized: bool
 init_vfs :: proc "contextless" () {
+    trace_appendf("%v\n", #procedure)
     if vfs_initialized do return
     mem_vfs = sqlite3_vfs {
         iVersion      = 1,
@@ -132,18 +134,39 @@ vfs_open :: proc "contextless" (
     flags: i32,
     out_flags: ^i32,
 ) -> i32 {
+
+    trace_appendf("open name=%s flags=%v\n", name, flags)
+    n := ([^]u8)(rawptr(name))
+    len := 0
+    for n[len] != 0 { len += 1 }
+    if len >= 8 && n[len - 8] == '-' {
+        return SQLITE_CANTOPEN
+    }
+
     s := (^MemState)(vfs.pAppData)
     f := (^MemFile)(file)
     f.base.pMethods = &mem_io_methods
-    f.data = raw_data(sqlite_mem_state.data[:])
-    f.size = len(sqlite_mem_state.data)
+    f.data = raw_data(s.data)
+    f.size = s.size
     f.cap = s.cap
+    out_flags^ = flags & (SQLITE_OPEN_READWRITE | SQLITE_OPEN_READONLY | SQLITE_OPEN_CREATE)
     return SQLITE_OK
 }
 
 vfs_delete :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, sync: i32) -> i32 { return SQLITE_READONLY }
 
 vfs_access :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, flags: i32, out: ^i32) -> i32 {
+    n := ([^]u8)(rawptr(name))
+    len := 0
+    for n[len] != 0 { len += 1 }
+    if len >= 8 {
+        t := n[len - 8:len]
+        if t[0] == '-' {
+            // -journal, -wal, -shm: report absent
+            out^ = 0
+            return SQLITE_OK
+        }
+    }
     out^ = 1
     return SQLITE_OK
 }
@@ -201,9 +224,7 @@ realloc :: proc "contextless" (ptr: rawptr, size: u32) -> rawptr {
     if new_ptr != nil && ptr != nil {
         src := ([^]u8)(ptr)
         dst := ([^]u8)(new_ptr)
-        for i in 0 ..< size {
-            dst[i] = src[i]
-        }
+        mem.copy(dst, src, int(size))
     }
     return new_ptr
 }
@@ -214,7 +235,7 @@ mem_read :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, off: i6
     o := uint(off)
     n := uint(amt)
     dst := ([^]u8)(buf)
-
+    // trace_appendf("read off=%v amt=%v size=%v cap=%v\n", off, amt, m.size, m.cap)
     if o >= m.size {
         for i in 0 ..< n { dst[i] = 0 }
         return SQLITE_IOERR_SHORT_READ
@@ -235,10 +256,29 @@ mem_close :: proc "contextless" (f: ^sqlite3_file) -> i32 { return SQLITE_OK }
 
 
 mem_write :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, off: i64) -> i32 {
-    return SQLITE_READONLY
+    m := (^MemFile)(f)
+    o := uint(off)
+    n := uint(amt)
+    if o + n > m.cap { return SQLITE_FULL }
+    dst := ([^]u8)(m.data)
+    src := ([^]u8)(buf)
+    for i in 0 ..< n { dst[o + i] = src[i] }
+    if o + n > m.size { m.size = o + n }
+    trace_appendf("%v\n", #procedure)
+    return SQLITE_OK
 }
 
-mem_truncate :: proc "contextless" (f: ^sqlite3_file, size: i64) -> i32 { return SQLITE_READONLY }
+mem_truncate :: proc "contextless" (f: ^sqlite3_file, size: i64) -> i32 {
+    m := (^MemFile)(f)
+    s := uint(size)
+    if s > m.cap { return SQLITE_FULL }
+    if s > m.size {
+        dst := ([^]u8)(m.data)
+        for i in m.size ..< s { dst[i] = 0 }
+    }
+    m.size = s
+    return SQLITE_OK
+}
 
 mem_sync :: proc "contextless" (f: ^sqlite3_file, flags: i32) -> i32 { return SQLITE_OK }
 
@@ -262,5 +302,8 @@ mem_file_control :: proc "contextless" (f: ^sqlite3_file, op: i32, arg: rawptr) 
 mem_sector_size :: proc "contextless" (f: ^sqlite3_file) -> i32 { return 4096 }
 
 mem_device_characteristics :: proc "contextless" (f: ^sqlite3_file) -> i32 {
-    return SQLITE_IOCAP_IMMUTABLE
+    m := (^MemFile)(f)
+    r := i32(0)
+    if m.cap > m.size { r = SQLITE_IOCAP_ATOMIC } else { r = SQLITE_IOCAP_IMMUTABLE }
+    return r
 }
