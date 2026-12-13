@@ -254,7 +254,7 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
 
 
 @(export)
-db_static_query :: proc "contextless" (query_arglen: i32, max_rows_arglen: i32) -> i32 {
+_internal_static_query_select :: proc "contextless" (query_arglen: i32, max_rows_arglen: i32) -> i32 {
 
     context = runtime.default_context()
     temp_arena: mem.Arena
@@ -324,9 +324,7 @@ WHERE type = 'table' AND name NOT LIKE 'sqlite_%';`
 
 
 @(export)
-execute_static_query :: proc "contextless" (exec_query_arglen: i32) -> i32 {
-    trace_appendf("%v\n", #procedure)
-
+_internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i32 {
     if len(arena_buf) <= exec_query_arglen {
         trace_appendf("query overflow %v", #location())
         return 1
@@ -401,7 +399,7 @@ load_db_transition :: proc "contextless" (db_len: i32) -> i32 {
 
 
 @(export)
-finalize :: proc "contextless" () -> (result: i32) {
+_internal_finalize :: proc "contextless" () -> (result: i32) {
     switch sqlite_db_mode {
     case .VOID, .DYNAMIC:
         trace_appendf("DB is not initialized or loaded. Mode: %v", sqlite_db_mode)

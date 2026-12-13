@@ -7,17 +7,12 @@
 
 // Implementation of state transition on load db
 #let db_stat = plugin.transition(db.load_db_transition, db_bytes)
-#let db_stat = plugin.transition(db_stat.finalize)
+#let db_stat = plugin.transition(db_stat._internal_finalize)
 
 #let qry_arr = (
   "SELECT t.* FROM Track AS t ORDER BY milliseconds desc",
 
   "SELECT t.* FROM Track AS t limit 50",
-
-  "SELECT name FROM sqlite_schema 
-WHERE type = 'table' AND name NOT LIKE 'sqlite_%';",
-
-  "SELECT * FROM genre;",
 
   "SELECT type, name, tbl_name, sql FROM sqlite_schema;",
 
@@ -36,7 +31,7 @@ SELECT n FROM t);",
 #table(columns:1fr, ..qry_arr)
 
 
-#let bytes_output_load = db_stat.db_static_query(bytes(qry), max)
+#let bytes_output_load = db_stat._internal_static_query_select(bytes(qry), max)
 
 
 #let result = parse_query_output(bytes_output_load)

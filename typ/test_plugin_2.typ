@@ -1,6 +1,9 @@
 #import "src.typ": *
-// #set page(fill: color.hsl(221.25deg, 28.57%, 10.98%))
-#set text(fill: color.hsl(221.46deg, 84.83%, 71.57%), font: "Consolas")
+#import "@preview/codly:2.0.0"
+#show raw.where(block: true): codly.new
+// #set text(fill: color.hsl(221.46deg, 84.83%, 71.57%))
+#set page(numbering: "1")
+#set text(fill: color.hsl(220deg, 60%, 30%))
 
 #let db_plugin = plugin("../bin/sqlite_plugin.wasm")
 
@@ -9,11 +12,6 @@
   "SELECT t.* FROM Track AS t ORDER BY milliseconds desc",
 
   "SELECT t.* FROM Track AS t limit 50",
-
-  "SELECT name FROM sqlite_schema 
-WHERE type = 'table' AND name NOT LIKE 'sqlite_%';",
-
-  "SELECT * FROM genre;",
 
   "SELECT type, name, tbl_name, sql FROM sqlite_schema;",
 
@@ -25,34 +23,63 @@ SELECT n FROM t);",
 )
 
 
-#let exec_qry = `CREATE TABLE users (
+#let create_users = `CREATE TABLE tbl_users (
         id INTEGER PRIMARY KEY AUTOINCREMENT, 
         name TEXT NOT NULL, 
         email TEXT UNIQUE, 
         age INTEGER
         );`
 
-#let exec_qry_1 = `CREATE TABLE items (
+#let create_items = `CREATE TABLE tbl_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT, 
         name TEXT NOT NULL
         );`
 
-#let qry = qry_arr.at(2)
 
-#let max = 30.to-bytes(size: 4, endian: "little")
+#let ddl_chinook = read("../src/assets/chinook.sql", encoding: none)
 
-#let db_mut = plugin.transition(db_plugin.execute_static_query, bytes(exec_qry.text))
+#let db_mut = plugin.transition(db_plugin._internal_static_query_exec, bytes(create_users.text))
+#let db_mut = plugin.transition(db_plugin._internal_static_query_exec, bytes(create_items.text))
 
-#let db_mut = plugin.transition(db_mut.execute_static_query, bytes(exec_qry_1.text))
-#let db_mut = plugin.transition(db_mut.finalize)
+#let db_mut = plugin.transition(db_mut._internal_static_query_exec, ddl_chinook)
+#let db_mut = plugin.transition(db_mut._internal_finalize)
 
-#let b = db_mut.db_static_query(bytes(qry), max)
-#let result = parse_query_output(b)
-#let hdr = _parse_header(b)
 
-#result
-// #let result = parse_query_output(db_plugin.test_create_table(bytes(qry)))
 
-// #result
+#let table_data = static_query(
+  db_mut,
+  "SELECT 
+  BillingAddress, BillingCity, BillingCountry, BillingPostalCode, Total 
+  FROM invoice",
+).data
+
+
+База данных сгенерирована при помощи SQL запроса, который читается из файла напрямую
+
+
+Таблица сгенерирована при помощи следующего запроса:
+```typst
+#let table_data = static_query(
+  db_mut,
+  "SELECT 
+  BillingAddress, BillingCity, BillingCountry, BillingPostalCode, Total 
+  FROM invoice",
+).data
+```
+
+
+
+
+#let l = table_data.values().at(0).len()
+
+#table(
+  columns: table_data.keys().len(),
+  table.header(..table_data.keys()),
+  ..for i in range(l) {
+    for k in table_data.keys() {
+      ([#table_data.at(k).at(i)],)
+    }
+  },
+)
 
 
