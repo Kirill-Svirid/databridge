@@ -5,7 +5,7 @@ import "core:c"
 import "core:mem"
 
 HEAP :: struct {
-    buf: [8 * mem.Megabyte]byte,
+    buf: [64 * mem.Megabyte]byte,
     offset: uintptr,
     initialized: bool,
 }
