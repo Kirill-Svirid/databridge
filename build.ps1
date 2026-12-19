@@ -52,7 +52,7 @@ if ($Objdump) {
 }
 
 if ($Serve) {
-
+    $html = Get-Content -Path ".\index.html"
     Set-Content -Path "$Bin\index.html" -Value $html -Encoding UTF8
 
     Write-Host "Serving $Bin at http://localhost:$Port" -ForegroundColor Green
