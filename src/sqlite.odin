@@ -17,7 +17,7 @@ sqlite_db_backing_buffer: [16 * mem.Megabyte]byte // Load db into this buffer
 
 SQLITE_MODE :: enum {
     VOID,
-    DYNAMIC,
+    // DYNAMIC,
     STATIC_PENDING,
     STATIC_FINALIZED,
 }
@@ -211,7 +211,7 @@ create_emtpty_database :: proc "contextless" () -> (db: rawptr, result: bool) {
 }
 
 
-load_database :: proc "contextless" (data: []byte, transition: bool = false) -> (result: bool) {
+load_database :: proc "contextless" (data: []byte) -> (result: bool) {
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_backing_buffer[:]
     sqlite_mem_state.size = uint(len(data))

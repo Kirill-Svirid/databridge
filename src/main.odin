@@ -63,7 +63,7 @@ arena_buf: [4 * mem.Megabyte]byte
 temp_buf: [0.5 * mem.Megabyte]byte
 
 
-query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_rows: i32) -> (ok: bool) {
+query_sqlite_into_buffer :: proc(sqlite_db: rawptr, sql: cstring, buffer: []byte, max_rows: i32) -> (ok: bool) {
 
     Metadata :: struct {
         row_count: int,
@@ -92,11 +92,10 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
     stmt: rawptr
     metadata: Metadata
     context.allocator = mem.arena_allocator(&arena)
-    trace_appendf("prep db=%v ro=%v\n", db, sqlite3_db_readonly(db, "main"))
-    trace_appendf("sql=[%s]\n", sql)
+    trace_appendf("prep db=%v ro=%v\n", sqlite_db, sqlite3_db_readonly(sqlite_db, "main"))
 
-    if rc := sqlite3_prepare_v2(db, sql, -1, &stmt, nil); rc != SQLITE_OK {
-        trace_appendf("%v\n%v\n%v\n", sqlite3_errstr(rc), sqlite3_errmsg(db), #procedure)
+    if rc := sqlite3_prepare_v2(sqlite_db, sql, -1, &stmt, nil); rc != SQLITE_OK {
+        trace_appendf("%v\n%v\n%v\n", sqlite3_errstr(rc), sqlite3_errmsg(sqlite_db), #procedure)
         return
     }
     defer _ = sqlite3_finalize(stmt)
@@ -240,14 +239,11 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
 
 
 @(export)
-_internal_static_query_select :: proc "contextless" (query_arglen: i32, max_rows_arglen: i32) -> i32 {
-
+_internal_static_query_select :: proc "contextless" (query_arglen, max_rows_arglen: i32) -> i32 {
     context = runtime.default_context()
     temp_arena: mem.Arena
     mem.arena_init(&temp_arena, temp_buf[:])
     context.temp_allocator = mem.arena_allocator(&temp_arena)
-
-    a, e := mem.buddy_allocator_alloc(&buddy, 16)
 
     input_buf := make([]byte, 4 * mem.Kilobyte, context.temp_allocator)
     wasm_minimal_protocol_write_args_to_buffer(raw_data(input_buf[:]))
@@ -265,7 +261,9 @@ _internal_static_query_select :: proc "contextless" (query_arglen: i32, max_rows
 
 
     if sqlite_db_mode != .STATIC_FINALIZED {
-        trace_appendf("In order to call this function database must be finalized. Call <db_plugin>.finalize before using")
+        trace_appendf(
+            "In order to call this function database must be finalized. Call <db_plugin>.finalize before using",
+        )
         return 1
     }
 
@@ -384,32 +382,9 @@ _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i3
 
 
 @(export)
-load_db_transition :: proc "contextless" (db_len: i32) -> i32 {
-    if db_len > len(sqlite_db_backing_buffer) {
-        trace_appendf("WASM error in %v. DB size is too large", #procedure)
-        return 1
-    }
-
-    wasm_minimal_protocol_write_args_to_buffer(raw_data(sqlite_db_backing_buffer[:]))
-    sqlite_db_bytes := sqlite_db_backing_buffer[:db_len]
-
-    if !init_sqlite() { return 1 }
-
-    ok := load_database(sqlite_db_bytes, true)
-    // TODO(SKO): Why open db?
-    sqlite_db, ok = open_database_static()
-
-    if !ok do return 1
-    sqlite_db_mode = .STATIC_PENDING
-
-    return 0
-}
-
-
-@(export)
 _internal_finalize :: proc "contextless" () -> (result: i32) {
     switch sqlite_db_mode {
-    case .VOID, .DYNAMIC:
+    case .VOID:
         trace_appendf("DB is not initialized or loaded. Mode: %v", sqlite_db_mode)
         result = 1
     case .STATIC_PENDING:
