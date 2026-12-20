@@ -1,17 +1,15 @@
 package main
 
+import "base:runtime"
 import "core:bytes"
 import "core:c"
 import "core:mem"
 
-HEAP :: struct {
-    buf: [64 * mem.Megabyte]byte,
-    offset: uintptr,
-    initialized: bool,
-}
 
-
-heap: HEAP
+@(align = 16)
+buddy_buffer: [8 * mem.Megabyte]byte
+buddy: mem.Buddy_Allocator
+buddy_context: runtime.Context
 
 sqlite3_file :: struct {
     pMethods: ^sqlite3_io_methods,
@@ -103,10 +101,56 @@ MemFile :: struct {
 }
 
 
+@(export)
+malloc :: proc "contextless" (size: u32) -> rawptr {
+    context = buddy_context
+    p, e := mem.buddy_allocator_alloc(&buddy, uint(size))
+    if e != .None {
+        trace_appendf("Error: %v", e)
+        return nil
+    }
+    return p
+}
+
+@(export)
+free :: proc "contextless" (ptr: rawptr) {
+    context = buddy_context
+    e := mem.buddy_allocator_free(&buddy, ptr)
+    if e != .None {
+        trace_appendf("Error: %v", e)
+    }
+}
+
+
+@(export)
+realloc :: proc "contextless" (ptr: rawptr, size: u32) -> rawptr {
+    if ptr == nil { return malloc(size) }
+    new_ptr := malloc(size)
+    if new_ptr != nil {
+        src := ([^]u8)(ptr)
+        dst := ([^]u8)(new_ptr)
+        mem.copy(dst, src, int(size))
+        free(src)
+    } else {
+        trace_appendf("Error: %v", #procedure)
+    }
+    return new_ptr
+}
+
+
+init_buddy_allocator :: proc "contextless" () {
+    trace_appendf("%v\n", #procedure)
+    context = runtime.default_context()
+    context.allocator=mem.buddy_allocator(&buddy)
+    buddy_context = context
+    mem.buddy_allocator_init(&buddy, buddy_buffer[:], mem.DEFAULT_ALIGNMENT)
+}
+
 mem_vfs: sqlite3_vfs
 vfs_initialized: bool
 init_vfs :: proc "contextless" () {
     trace_appendf("%v\n", #procedure)
+    init_buddy_allocator()
     if vfs_initialized do return
     mem_vfs = sqlite3_vfs {
         iVersion      = 1,
@@ -200,34 +244,6 @@ vfs_current_time :: proc "contextless" (vfs: ^sqlite3_vfs, out: ^c.double) -> i3
 
 vfs_get_last_error :: proc "contextless" (vfs: ^sqlite3_vfs, n: i32, out: cstring) -> i32 {
     return 0
-}
-
-
-@(export)
-malloc :: proc "contextless" (size: u32) -> rawptr {
-    aligned := (uintptr(size) + 7) &~ 7
-    if aligned > uintptr(len(heap.buf)) - heap.offset {
-        trace_appendf("malloc nil")
-        return nil
-    }
-    p := rawptr(&heap.buf[heap.offset])
-    heap.offset += aligned
-    return p
-}
-
-@(export)
-free :: proc "contextless" (ptr: rawptr) {  }     // bump allocator: no-op, reset via reset_sqlite_heap
-
-@(export)
-realloc :: proc "contextless" (ptr: rawptr, size: u32) -> rawptr {
-    if ptr == nil { return malloc(size) }
-    new_ptr := malloc(size)
-    if new_ptr != nil && ptr != nil {
-        src := ([^]u8)(ptr)
-        dst := ([^]u8)(new_ptr)
-        mem.copy(dst, src, int(size))
-    }
-    return new_ptr
 }
 
 

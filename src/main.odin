@@ -100,7 +100,7 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
     trace_appendf("sql=[%s]\n", sql)
 
     if rc := sqlite3_prepare_v2(db, sql, -1, &stmt, nil); rc != SQLITE_OK {
-        trace_appendf("%v\n%v\n%v\n", sqlite3_errstr(rc), sqlite3_errmsg(db), #location())
+        trace_appendf("%v\n%v\n%v\n", sqlite3_errstr(rc), sqlite3_errmsg(db), #procedure)
         return
     }
     defer _ = sqlite3_finalize(stmt)
@@ -143,7 +143,7 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
 
     for {
         step_rc := sqlite3_step(stmt)
-        trace_appendf("Step value %v: %v in %v", step_rc, #location(), #procedure)
+        trace_appendf("Step value %v: in %v", step_rc, #procedure)
         if step_rc != SQLITE_ROW do break
         for j: i32 = 0; j < column_count; j += 1 {
             section_value: SQLITE_VALUE
@@ -177,7 +177,7 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
                         write_offset := strings.builder_len(sb)
                         bytes_written, err := strings.write_bytes(&sb, value_bytes)
                         if err != .None {
-                            trace_appendf("Data buffer out of memory\n%v", #location())
+                            trace_appendf("Data buffer out of memory\n%v", #procedure)
                             return
                         }
                         blob_info = {
@@ -194,7 +194,7 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
                     write_offset := strings.builder_len(sb)
                     bytes_written, err := strings.write_bytes(&sb, value_bytes)
                     if err != .None {
-                        trace_appendf("Data buffer out of memory\n%v", #location())
+                        trace_appendf("Data buffer out of memory\n%v", #procedure)
                         return
                     }
                     blob_info = {
@@ -242,13 +242,6 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
     // trace_appendf("%#v\n", hdr)
     trace_appendf("%#v\n", metadata)
     trace_appendf("%v", string(sb.buf[:hdr.blob_section_length]))
-    // if true { return }
-
-    // if true {
-    //     trace_appendf("Check %v in %v", #location(), #procedure)
-    //     return
-    // }
-
     return true
 }
 
@@ -260,6 +253,8 @@ _internal_static_query_select :: proc "contextless" (query_arglen: i32, max_rows
     temp_arena: mem.Arena
     mem.arena_init(&temp_arena, temp_buf[:])
     context.temp_allocator = mem.arena_allocator(&temp_arena)
+
+    a, e := mem.buddy_allocator_alloc(&buddy, 16)
 
     input_buf := make([]byte, 4 * mem.Kilobyte, context.temp_allocator)
     wasm_minimal_protocol_write_args_to_buffer(raw_data(input_buf[:]))
@@ -274,8 +269,6 @@ _internal_static_query_select :: proc "contextless" (query_arglen: i32, max_rows
         trace_appendf("max_row=[%v] must be greater than 0", max_rows)
         return 1
     }
-
-    // if !init_sqlite() { return 1 }
 
 
     if sqlite_db_mode != .STATIC_FINALIZED {
@@ -326,7 +319,7 @@ WHERE type = 'table' AND name NOT LIKE 'sqlite_%';`
 @(export)
 _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i32 {
     if len(arena_buf) <= exec_query_arglen {
-        trace_appendf("query overflow %v", #location())
+        trace_appendf("query overflow %v", #procedure)
         return 1
     }
     context = runtime.default_context()
@@ -360,7 +353,7 @@ _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i3
 
     rc = sqlite3_table_column_metadata(sqlite_db, "main", "items", nil, nil, nil, nil, nil, nil)
     trace_appendf("items exists rc=%v\n", rc)
-    
+
     return 0
 }
 

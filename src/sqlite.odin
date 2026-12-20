@@ -14,7 +14,6 @@ sqlite_db: rawptr
 sqlite_db_mode: SQLITE_MODE
 sqlite_mem_state: MemState
 sqlite_db_backing_buffer: [16 * mem.Megabyte]byte // Load db into this buffer
-// sqlite_quirk_buffer_test: [32]byte
 
 SQLITE_MODE :: enum {
     VOID,
@@ -169,6 +168,7 @@ SQLITE_DTYPE :: enum i32 {
 
 @(export)
 sqlite3_os_init :: proc "contextless" () -> i32 {
+    trace_appendf("%v\n", #procedure)
     // TODO: Error handling?
     init_vfs()
     rc := sqlite3_vfs_register(&mem_vfs, 1)
@@ -180,9 +180,11 @@ sqlite3_os_end :: proc "contextless" () -> i32 { return 0 }
 
 init_sqlite :: proc() -> (result: bool) {
     if sqlite_mem_state.initialized { return true }
+    init_buddy_allocator()
+
     rc := sqlite3_initialize()
     if rc != SQLITE_OK {
-        trace_appendf("SQL panic!\n%v\n%v", sqlite3_errstr(rc), #location())
+        trace_appendf("SQL panic!\n%v", sqlite3_errstr(rc))
         return
     }
     trace_appendf("%v\n", #procedure)
@@ -200,7 +202,7 @@ create_emtpty_database :: proc() -> (db: rawptr, result: bool) {
     // rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
     rc := sqlite3_open_v2("", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
     if rc != SQLITE_OK {
-        trace_appendf("%v panic!\n%v\n%v", #procedure, sqlite3_errstr(rc), #location())
+        trace_appendf("%v panic!\n%v", #procedure, sqlite3_errstr(rc))
         if db != nil { _ = sqlite3_close(db) }
 
         return
@@ -237,11 +239,11 @@ open_database_static :: proc() -> (db: rawptr, result: bool) {
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_backing_buffer[:]
     if sqlite_mem_state.size == 0 || sqlite_mem_state.cap == 0 {
-        trace_appendf("Mem state size error:%v\n", #location())
+        trace_appendf("Mem state size error:%v\n", #procedure)
     }
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem_vfs")
     if rc != SQLITE_OK {
-        trace_appendf("%v panic!\n%v\n%v", #procedure, sqlite3_errstr(rc), #location())
+        trace_appendf("%v panic!\n%v\n", #procedure, sqlite3_errstr(rc))
         if db != nil { _ = sqlite3_close(db) }
         return
     }
