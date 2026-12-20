@@ -298,6 +298,57 @@ _internal_static_query_select :: proc "contextless" (query_arglen: i32, max_rows
 
 
 @(export)
+_internal_dynamic_query_select :: proc "contextless" (db_len, query_len, max_rows_len: i32) -> i32 {
+    if sqlite_db_mode != .VOID {
+        trace_appendf("DB is initialized. To use this function plugin must be in VOID state")
+        return 1
+    }
+
+    if db_len > len(sqlite_db_backing_buffer) {
+        trace_appendf("WASM error in %v. DB size is too large", #procedure)
+        return 1
+    }
+
+
+    context = runtime.default_context()
+    temp_arena: mem.Arena
+    mem.arena_init(&temp_arena, temp_buf[:])
+    context.temp_allocator = mem.arena_allocator(&temp_arena)
+
+    wasm_minimal_protocol_write_args_to_buffer(raw_data(sqlite_db_backing_buffer[:]))
+    sqlite_db_bytes := sqlite_db_backing_buffer[:db_len]
+    max_rows, max_rows_ok := endian.get_i32(sqlite_db_backing_buffer[query_len:][:max_rows_len], .Little)
+    cquery := strings.clone_to_cstring(
+        string(sqlite_db_backing_buffer[db_len:][:query_len]),
+        allocator = context.temp_allocator,
+    )
+    slice.zero(sqlite_db_backing_buffer[db_len:])
+
+    ok := load_database(sqlite_db_bytes)
+
+
+    context.temp_allocator = mem.arena_allocator(&temp_arena)
+
+
+    sqlite_db: rawptr
+    rc := sqlite3_open_v2("memory.db", &sqlite_db, SQLITE_OPEN_READONLY, "mem_vfs")
+    if rc != SQLITE_OK {
+        trace_appendf("%v panic!\n%v\n", #procedure, sqlite3_errstr(rc))
+        if sqlite_db != nil { _ = sqlite3_close(sqlite_db) }
+        return 1
+    }
+    defer sqlite3_close(sqlite_db)
+
+    if !query_sqlite_into_buffer(sqlite_db, cquery, arena_buf[:], max_rows) {
+        return 1
+    }
+
+    wasm_protocol_send_bytes(arena_buf[:])
+    return 0
+}
+
+
+@(export)
 _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i32 {
     if len(arena_buf) <= exec_query_arglen {
         trace_appendf("query overflow %v", #procedure)

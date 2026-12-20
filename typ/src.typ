@@ -1,5 +1,6 @@
 // TODO: Implement byte-view in hex?
 
+#let wasm_plugin = plugin("../bin/sqlite_plugin.wasm")
 
 // HEADER layout (all u32 little-endian, 24 bytes total):
 //   0   kind
@@ -96,6 +97,18 @@
   )
   return parse_query_output(result)
 }
+
+
+#let dynamic_query(db_bytes, query, max_rows: 1024) = {
+  assert(type(query) == str)
+  let result = wasm_plugin._internal_dynamic_query_select(
+    db_bytes,
+    bytes(query),
+    max_rows.to-bytes(size: 4, endian: "little"),
+  )
+  return parse_query_output(result)
+}
+
 
 
 #let static_query_exec(plugin_state, query_or_bytes) = {
