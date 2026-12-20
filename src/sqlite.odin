@@ -178,7 +178,7 @@ sqlite3_os_init :: proc "contextless" () -> i32 {
 @(export)
 sqlite3_os_end :: proc "contextless" () -> i32 { return 0 }
 
-init_sqlite :: proc() -> (result: bool) {
+init_sqlite :: proc "contextless" () -> (result: bool) {
     if sqlite_mem_state.initialized { return true }
     init_buddy_allocator()
 
@@ -193,7 +193,7 @@ init_sqlite :: proc() -> (result: bool) {
 }
 
 
-create_emtpty_database :: proc() -> (db: rawptr, result: bool) {
+create_emtpty_database :: proc "contextless" () -> (db: rawptr, result: bool) {
     if sqlite_db_mode != .VOID { return }
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_backing_buffer[:]
@@ -226,7 +226,7 @@ create_emtpty_database :: proc() -> (db: rawptr, result: bool) {
 // }
 
 
-load_database :: proc(data: []byte, transition: bool = false) -> (result: bool) {
+load_database :: proc "contextless" (data: []byte, transition: bool = false) -> (result: bool) {
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_backing_buffer[:]
     sqlite_mem_state.size = uint(len(data))
@@ -235,7 +235,7 @@ load_database :: proc(data: []byte, transition: bool = false) -> (result: bool) 
 }
 
 
-open_database_static :: proc() -> (db: rawptr, result: bool) {
+open_database_static :: proc "contextless" () -> (db: rawptr, result: bool) {
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_backing_buffer[:]
     if sqlite_mem_state.size == 0 || sqlite_mem_state.cap == 0 {
