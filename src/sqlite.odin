@@ -211,21 +211,6 @@ create_emtpty_database :: proc "contextless" () -> (db: rawptr, result: bool) {
 }
 
 
-// open_database :: proc(data: []byte) -> (db: rawptr, result: bool) {
-//     if !init_sqlite() { return }
-//     sqlite_mem_state.data = data
-//     sqlite_mem_state.size = uint(len(data))
-//     sqlite_mem_state.cap = uint(len(sqlite_db_backing_buffer))
-//     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem_vfs")
-//     if rc != SQLITE_OK {
-//         trace_appendf("%v panic!\n%v\n%v", #procedure, sqlite3_errstr(rc), #location())
-//         if db != nil { _ = sqlite3_close(db) }
-//         return
-//     }
-//     return db, true
-// }
-
-
 load_database :: proc "contextless" (data: []byte, transition: bool = false) -> (result: bool) {
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_backing_buffer[:]

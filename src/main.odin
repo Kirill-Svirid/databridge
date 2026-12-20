@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import "core:bytes"
 import sa "core:container/small_array"
+import "core:encoding/csv"
 import "core:encoding/endian"
 import "core:encoding/json"
 import "core:fmt"
@@ -17,12 +18,6 @@ foreign import typst_env "typst_env"
 foreign typst_env {
     wasm_minimal_protocol_write_args_to_buffer :: proc(ptr: rawptr) ---
     wasm_minimal_protocol_send_result_to_host :: proc(ptr: rawptr, len: i32) ---
-}
-
-
-wasm_protocol_send_tprintf :: proc(format: string, args: ..any, newline := false) {
-    str := fmt.tprintf(format, ..args, newline = newline)
-    wasm_minimal_protocol_send_result_to_host(rawptr(raw_data(transmute([]byte)str)), i32(len(str)))
 }
 
 
@@ -53,6 +48,7 @@ SQLITE_SECTION_BLOB :: struct {
     offset, len: i32,
 }
 
+// We can store this as SOA to reduce size of value section
 SQLITE_VALUE :: struct {
     tag: SQLITE_DTYPE,
     v: struct #raw_union {
@@ -221,7 +217,6 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
 
 
     hdr.row_count = int(i)
-    // metadata.blob_section_len = arena.offset - hdr.blob_section_offset
     metadata.row_count = int(i)
     metadata.value_section_written = int(uintptr(rawptr(raw_data(sb.buf[:]))) - uintptr(rawptr(raw_data(values.tag))))
     metadata.blob_section_written = blob_section_written
@@ -238,8 +233,6 @@ query_sqlite_into_buffer :: proc(db: rawptr, sql: cstring, buffer: []byte, max_r
     blob_section_written += bytes_written
     hdr.blob_section_length = blob_section_written
 
-    // trace_reset()
-    // trace_appendf("%#v\n", hdr)
     trace_appendf("%#v\n", metadata)
     trace_appendf("%v", string(sb.buf[:hdr.blob_section_length]))
     return true
@@ -272,12 +265,11 @@ _internal_static_query_select :: proc "contextless" (query_arglen: i32, max_rows
 
 
     if sqlite_db_mode != .STATIC_FINALIZED {
-        trace_appendf("In order to call this function database must be finalized. Call <db_plugin>.finalize")
+        trace_appendf("In order to call this function database must be finalized. Call <db_plugin>.finalize before using")
         return 1
     }
 
 
-    // db := transmute(rawptr)sqlite_db
     if sqlite_db == nil {
         trace_appendf("DB is nil")
         return 1
@@ -305,17 +297,6 @@ _internal_static_query_select :: proc "contextless" (query_arglen: i32, max_rows
 }
 
 
-QRY_CREATE_TABLE :: `CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, 
-        name TEXT NOT NULL, 
-        email TEXT UNIQUE, 
-        age INTEGER
-        );`
-
-QRY_SCHEMA :: `SELECT * FROM sqlite_schema 
-WHERE type = 'table' AND name NOT LIKE 'sqlite_%';`
-
-
 @(export)
 _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i32 {
     if len(arena_buf) <= exec_query_arglen {
@@ -341,18 +322,11 @@ _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i3
         trace_appendf("db created\n")
     }
 
-
     rc := sqlite3_exec(sqlite_db, exec_query_c, nil, nil, &cstr_err)
     if rc != SQLITE_OK {
         trace_appendf("%v %v\n", sqlite3_errstr(rc), sqlite3_errmsg(sqlite_db))
         return 1
     }
-
-    rc = sqlite3_table_column_metadata(sqlite_db, "main", "users", nil, nil, nil, nil, nil, nil)
-    trace_appendf("users exists rc=%v\n", rc)
-
-    rc = sqlite3_table_column_metadata(sqlite_db, "main", "items", nil, nil, nil, nil, nil, nil)
-    trace_appendf("items exists rc=%v\n", rc)
 
     return 0
 }
@@ -360,28 +334,18 @@ _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i3
 
 @(export)
 load_db_transition :: proc "contextless" (db_len: i32) -> i32 {
-    context = runtime.default_context()
-    result_arena, temp_arena: mem.Arena
-
-    mem.arena_init(&result_arena, arena_buf[:])
-    mem.arena_init(&temp_arena, temp_buf[:])
-    defer mem.arena_free_all(&result_arena)
-    context.temp_allocator = mem.arena_allocator(&temp_arena)
-    context.allocator = mem.arena_allocator(&result_arena)
-
     if db_len > len(sqlite_db_backing_buffer) {
-        wasm_protocol_send_tprintf("WASM error. DB size is too large")
+        trace_appendf("WASM error in %v. DB size is too large", #procedure)
         return 1
     }
 
     wasm_minimal_protocol_write_args_to_buffer(raw_data(sqlite_db_backing_buffer[:]))
     sqlite_db_bytes := sqlite_db_backing_buffer[:db_len]
-    // sqlite_db = rawptr(raw_data(sqlite_db_bytes[:]))
 
     if !init_sqlite() { return 1 }
 
     ok := load_database(sqlite_db_bytes, true)
-
+    // TODO(SKO): Why open db?
     sqlite_db, ok = open_database_static()
 
     if !ok do return 1
