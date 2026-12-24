@@ -263,11 +263,22 @@ SQLITE_DTYPE :: enum i32 {
 
 @(export)
 sqlite3_os_init :: proc "contextless" () -> Result_Code {
-    trace_appendf("%v\n", #procedure)
-    // TODO: Error handling?
-    init_vfs()
-    rc := sqlite3_vfs_register(&mem_vfs, 1)
-    return rc
+    mem_vfs = sqlite3_vfs{
+        iVersion      = 1,
+        szOsFile      = i32(size_of(MemFile)),
+        mxPathname    = 256,
+        zName         = "mem_vfs",
+        pAppData      = &sqlite_mem_state,
+        xOpen         = vfs_open,
+        xDelete       = vfs_delete,
+        xAccess       = vfs_access,
+        xFullPathname = vfs_full_pathname,
+        xRandomness   = vfs_randomness,
+        xSleep        = vfs_sleep,
+        xCurrentTime  = vfs_current_time,
+        xGetLastError = vfs_get_last_error,
+    }
+    return sqlite3_vfs_register(&mem_vfs, 1)
 }
 
 @(export)

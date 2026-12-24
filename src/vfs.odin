@@ -17,18 +17,18 @@ sqlite3_file :: struct {
 
 sqlite3_io_methods :: struct {
     iVersion: i32,
-    xClose: proc "contextless" (f: ^sqlite3_file) -> Result_Code,
-    xRead: proc "contextless" (f: ^sqlite3_file, arena_buf: rawptr, amt: i32, off: i64) -> Result_Code,
-    xWrite: proc "contextless" (f: ^sqlite3_file, arena_buf: rawptr, amt: i32, off: i64) -> Result_Code,
-    xTruncate: proc "contextless" (f: ^sqlite3_file, size: i64) -> Result_Code,
-    xSync: proc "contextless" (f: ^sqlite3_file, flags: i32) -> Result_Code,
-    xFileSize: proc "contextless" (f: ^sqlite3_file, out: ^i64) -> Result_Code,
-    xLock: proc "contextless" (f: ^sqlite3_file, level: i32) -> Result_Code,
-    xUnlock: proc "contextless" (f: ^sqlite3_file, level: i32) -> Result_Code,
-    xCheckReservedLock: proc "contextless" (f: ^sqlite3_file, out: ^i32) -> Result_Code,
-    xFileControl: proc "contextless" (f: ^sqlite3_file, op: i32, arg: rawptr) -> Result_Code,
-    xSectorSize: proc "contextless" (f: ^sqlite3_file) -> i32,
-    xDeviceCharacteristics: proc "contextless" (f: ^sqlite3_file) -> i32,
+    xClose: type_of(mem_close),
+    xRead: type_of(mem_read),
+    xWrite: type_of(mem_write),
+    xTruncate: type_of(mem_truncate),
+    xSync: type_of(mem_sync),
+    xFileSize: type_of(mem_file_size),
+    xLock: type_of(mem_lock),
+    xUnlock: type_of(mem_unlock),
+    xCheckReservedLock: type_of(mem_check_reserved_lock),
+    xFileControl: type_of(mem_file_control),
+    xSectorSize: type_of(mem_sector_size),
+    xDeviceCharacteristics: type_of(mem_device_characteristics),
     xShmMap: proc "contextless" () -> Result_Code,
     xShmLock: proc "contextless" () -> Result_Code,
     xShmBarrier: proc "contextless" () -> Result_Code,
@@ -37,36 +37,6 @@ sqlite3_io_methods :: struct {
     xUnfetch: proc "contextless" () -> Result_Code,
 }
 
-sqlite3_vfs :: struct {
-    iVersion: i32,
-    szOsFile: i32,
-    mxPathname: i32,
-    pNext: ^sqlite3_vfs,
-    zName: cstring,
-    pAppData: rawptr,
-    xOpen: proc "contextless" (
-        vfs: ^sqlite3_vfs,
-        name: cstring,
-        file: ^sqlite3_file,
-        flags: i32,
-        outFlags: ^i32,
-    ) -> Result_Code,
-    xDelete: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, syncDir: i32) -> Result_Code,
-    xAccess: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, flags: i32, out: ^i32) -> Result_Code,
-    xFullPathname: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, n: i32, out: cstring) -> Result_Code,
-    xDlOpen: proc "contextless" () -> rawptr,
-    xDlError: proc "contextless" () -> Result_Code,
-    xDlSym: proc "contextless" () -> rawptr,
-    xDlClose: proc "contextless" () -> Result_Code,
-    xRandomness: proc "contextless" (vfs: ^sqlite3_vfs, n: i32, out: cstring) -> i32,
-    xSleep: proc "contextless" (vfs: ^sqlite3_vfs, us: i32) -> Result_Code,
-    xCurrentTime: proc "contextless" (vfs: ^sqlite3_vfs, out: ^c.double) -> Result_Code,
-    xGetLastError: proc "contextless" (vfs: ^sqlite3_vfs, n: i32, out: cstring) -> Result_Code,
-    xCurrentTimeInt64: proc "contextless" () -> Result_Code,
-    xSetSystemCall: proc "contextless" () -> Result_Code,
-    xGetSystemCall: proc "contextless" () -> Result_Code,
-    xNextSystemCall: proc "contextless" () -> Result_Code,
-}
 
 mem_io_methods := sqlite3_io_methods {
     iVersion               = 1,
@@ -83,6 +53,36 @@ mem_io_methods := sqlite3_io_methods {
     xSectorSize            = mem_sector_size,
     xDeviceCharacteristics = mem_device_characteristics,
 }
+
+
+sqlite3_vfs :: struct {
+    iVersion: i32,
+    szOsFile: i32,
+    mxPathname: i32,
+    pNext: ^sqlite3_vfs,
+    zName: cstring,
+    pAppData: rawptr,
+    xOpen: type_of(vfs_open),
+    xDelete: type_of(vfs_delete),
+    xAccess: type_of(vfs_access),
+    xFullPathname: type_of(vfs_full_pathname),
+    xDlOpen: proc "contextless" () -> rawptr,
+    xDlError: proc "contextless" () -> Result_Code,
+    xDlSym: proc "contextless" () -> rawptr,
+    xDlClose: proc "contextless" () -> Result_Code,
+    xRandomness: type_of(vfs_randomness),
+    xSleep: type_of(vfs_sleep),
+    xCurrentTime: type_of(vfs_current_time),
+    xGetLastError: type_of(vfs_get_last_error),
+    xCurrentTimeInt64: proc "contextless" () -> Result_Code,
+    xSetSystemCall: proc "contextless" () -> Result_Code,
+    xGetSystemCall: proc "contextless" () -> Result_Code,
+    xNextSystemCall: proc "contextless" () -> Result_Code,
+}
+
+
+mem_vfs: sqlite3_vfs
+
 
 MemState :: struct {
     data: []byte, // writable DB buffer
@@ -144,30 +144,6 @@ init_buddy_allocator :: proc "contextless" () {
     context.allocator = mem.buddy_allocator(&buddy)
     buddy_context = context
     mem.buddy_allocator_init(&buddy, buddy_buffer[:], mem.DEFAULT_ALIGNMENT)
-}
-
-mem_vfs: sqlite3_vfs
-vfs_initialized: bool
-init_vfs :: proc "contextless" () {
-    trace_appendf("%v\n", #procedure)
-    init_buddy_allocator()
-    if vfs_initialized do return
-    mem_vfs = sqlite3_vfs {
-        iVersion      = 1,
-        szOsFile      = i32(size_of(MemFile)),
-        mxPathname    = 256,
-        zName         = "mem_vfs",
-        pAppData      = &sqlite_mem_state,
-        xOpen         = vfs_open,
-        xDelete       = vfs_delete,
-        xAccess       = vfs_access,
-        xFullPathname = vfs_full_pathname,
-        xRandomness   = vfs_randomness,
-        xSleep        = vfs_sleep,
-        xCurrentTime  = vfs_current_time,
-        xGetLastError = vfs_get_last_error,
-    }
-    vfs_initialized = true
 }
 
 
