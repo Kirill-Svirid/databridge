@@ -277,19 +277,19 @@ init_sqlite :: proc "contextless" () -> (result: bool) {
 }
 
 
-create_empty_database :: proc "contextless" () -> (db: ^rawptr, result: bool) {
+create_empty_database :: proc "contextless" () -> (db: ^rawptr, rc: Result_Code) {
     if sqlite_db_mode != .VOID { return }
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_backing_buffer[:]
     sqlite_mem_state.cap = uint(len(sqlite_db_backing_buffer))
     sqlite_db_mode = .STATIC_PENDING
-    rc := sqlite3_open_v2("", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
+    rc = sqlite3_open_v2("", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
     if rc != .Ok {
         trace_appendf("%v panic!\n%v", #procedure, sqlite3_errstr(rc))
         if db != nil { _ = sqlite3_close(db) }
         return
     }
-    return db, true
+    return db, rc
 }
 
 

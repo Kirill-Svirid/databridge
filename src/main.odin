@@ -365,12 +365,12 @@ _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i3
 
     exec_query_c := strings.unsafe_string_to_cstring(exec_query)
 
-    ok: bool
+    rc: Result_Code
     if sqlite_db == nil {
-        sqlite_db, ok = create_empty_database()
+        sqlite_db, rc = create_empty_database()
         trace_appendf("db created\n")
     }
-    rc := sqlite3_open_v2("", &sqlite_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
+    rc = sqlite3_open_v2("", &sqlite_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
     if rc != .Ok {
         trace_appendf("%v panic!\n%v", #procedure, sqlite3_errstr(rc))
         if sqlite_db != nil { _ = sqlite3_close(sqlite_db) }

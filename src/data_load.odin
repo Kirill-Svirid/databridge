@@ -42,13 +42,13 @@ _internal_load_csv :: proc "contextless" (csv_data_len: i32) -> (result: Result_
         return .Error
     }
 
-    ok: bool
-    if sqlite_db == nil {
-        sqlite_db, ok = create_empty_database()
+    rc: Result_Code
+    if sqlite_db^ == nil {
+        sqlite_db, rc = create_empty_database()
         trace_appendf("empty db created\n")
     }
 
-    rc := sqlite3_open_v2("", &sqlite_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
+    rc = sqlite3_open_v2("", &sqlite_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
     if rc != .Ok {
         trace_appendf("%v panic!\n%v", #procedure, sqlite3_errstr(rc))
         if sqlite_db != nil { _ = sqlite3_close(sqlite_db) }
@@ -101,7 +101,6 @@ _internal_load_csv :: proc "contextless" (csv_data_len: i32) -> (result: Result_
     trace_appendf("%v\n", cquery_insert)
     strings.builder_reset(&sb)
 
-    
 
     SQLITE_STATIC := SQLITE3_Destructor(nil)
     SQLITE_TRANSIENT := transmute(SQLITE3_Destructor)uintptr(max(uintptr))
