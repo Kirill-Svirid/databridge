@@ -174,7 +174,9 @@ vfs_open :: proc "contextless" (
     return .Ok
 }
 
+
 vfs_delete :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, sync: i32) -> Result_Code { return .Ok }
+
 
 vfs_access :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, flags: i32, out: ^i32) -> Result_Code {
     n := ([^]u8)(rawptr(name))
@@ -183,7 +185,6 @@ vfs_access :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, flags: i32, 
     if len >= 8 {
         t := n[len - 8:len]
         if t[0] == '-' {
-            // -journal, -wal, -shm: report absent
             out^ = 0
             return .Ok
         }
@@ -192,90 +193,85 @@ vfs_access :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, flags: i32, 
     return .Ok
 }
 
+
 vfs_full_pathname :: proc "contextless" (vfs: ^sqlite3_vfs, name: cstring, n: i32, out: cstring) -> Result_Code {
-    src := ([^]u8)(rawptr(name))
-    dst := ([^]u8)(rawptr(out))
-    max := uint(n) - 1
-    i: uint
-    for i < max && src[i] != 0 {
-        dst[i] = src[i]
-        i += 1
-    }
-    dst[i] = 0
+    byte_count := len(name) + 1
+    assert_contextless(byte_count <= int(n))
+    mem.copy(rawptr(out), rawptr(name), byte_count)
     return .Ok
 }
 
+
 vfs_randomness :: proc "contextless" (vfs: ^sqlite3_vfs, n: i32, out: cstring) -> i32 {
     dst := ([^]u8)(rawptr(out))
-    for i in 0 ..< uint(n) { dst[i] = 0 }
+    mem.zero(rawptr(out), int(n))
     return n
 }
 
+
 vfs_sleep :: proc "contextless" (vfs: ^sqlite3_vfs, us: i32) -> Result_Code { return .Ok }
+
 
 vfs_current_time :: proc "contextless" (vfs: ^sqlite3_vfs, out: ^c.double) -> Result_Code {
     out^ = 2440587.5
     return .Ok
 }
 
+
 vfs_get_last_error :: proc "contextless" (vfs: ^sqlite3_vfs, n: i32, out: cstring) -> Result_Code {
     return .Ok
 }
 
 
-mem_read :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, off: i64) -> Result_Code {
+mem_read :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, offset: i64) -> Result_Code {
     m := (^MemFile)(f)
-    o := uint(off)
-    n := uint(amt)
-    dst := ([^]u8)(buf)
-    if o >= m.size {
-        // for i in 0 ..< n { dst[i] = 0 }
+    amt := i64(amt)
+    size := i64(m.size)
+    if offset >= size {
         mem.zero(buf, int(amt))
         return .IoErr_Short_Read
     }
 
-    avail := m.size - o
-    to_read := min(n, avail)
-    // for i in 0 ..< to_read { dst[i] = m.data[o + i] }
-    // TODO(SKO): 
-    mem.copy(buf, mem.ptr_offset(m.data, o), int(to_read))
+    avail := size - offset
+    to_read := min(amt, avail)
+    mem.copy(buf, mem.ptr_offset(m.data, offset), int(to_read))
 
-    if to_read < n {
-        // for i in to_read ..< n { dst[i] = 0 }
-        mem.zero(buf, int(amt))
+    if to_read < amt {
+        mem.zero(rawptr(uintptr(buf) + uintptr(to_read)), int(amt - to_read))
         return .IoErr_Short_Read
     }
     return .Ok
 }
+
 
 mem_close :: proc "contextless" (f: ^sqlite3_file) -> Result_Code { return .Ok }
 
-mem_write :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, off: i64) -> Result_Code {
-    trace_appendf("write off=%v amt=%v\n", off, amt)
+
+mem_write :: proc "contextless" (f: ^sqlite3_file, buf: rawptr, amt: i32, offset: i64) -> Result_Code {
     m := (^MemFile)(f)
-    o := uint(off)
+    o := uint(offset)
     n := uint(amt)
     if o + n > m.cap { return .Full }
-    dst := ([^]u8)(m.data)
-    src := ([^]u8)(buf)
-    for i in 0 ..< n { dst[o + i] = src[i] }
+    mem.copy(rawptr(mem.ptr_offset(m.data, o)), buf, int(n))
     if o + n > m.size { m.size = o + n }
     return .Ok
 }
+
 
 mem_truncate :: proc "contextless" (f: ^sqlite3_file, size: i64) -> Result_Code {
     m := (^MemFile)(f)
     s := uint(size)
     if s > m.cap { return .Full }
     if s > m.size {
-        dst := ([^]u8)(m.data)
-        for i in m.size ..< s { dst[i] = 0 }
+        mem.zero(rawptr(uintptr(m.data) + uintptr(m.size)), int(s - m.size))
     }
     m.size = s
     return .Ok
 }
 
+
 mem_sync :: proc "contextless" (f: ^sqlite3_file, flags: i32) -> Result_Code { return .Ok }
+
 
 mem_file_size :: proc "contextless" (f: ^sqlite3_file, out: ^i64) -> Result_Code {
     m := (^MemFile)(f)
@@ -283,18 +279,24 @@ mem_file_size :: proc "contextless" (f: ^sqlite3_file, out: ^i64) -> Result_Code
     return .Ok
 }
 
+
 mem_lock :: proc "contextless" (f: ^sqlite3_file, level: i32) -> Result_Code { return .Ok }
 
+
 mem_unlock :: proc "contextless" (f: ^sqlite3_file, level: i32) -> Result_Code { return .Ok }
+
 
 mem_check_reserved_lock :: proc "contextless" (f: ^sqlite3_file, out: ^i32) -> Result_Code {
     out^ = 0
     return .Ok
 }
 
+
 mem_file_control :: proc "contextless" (f: ^sqlite3_file, op: i32, arg: rawptr) -> Result_Code { return .NotFound }
 
+
 mem_sector_size :: proc "contextless" (f: ^sqlite3_file) -> i32 { return 4096 }
+
 
 mem_device_characteristics :: proc "contextless" (f: ^sqlite3_file) -> (r: i32) {
     m := (^MemFile)(f)
