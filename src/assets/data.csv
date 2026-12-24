@@ -1,0 +1,31 @@
+id,name,email,role,active,signup_date,balance
+1,"Alex Rivera","alex@example.com","admin",true,2026-01-12,1250.50
+2,"Chen, Mei","mei.chen@example.org","editor",true,2026-02-03,410.00
+3,"O'Brien, Liam","liam@example.net","viewer",false,2025-11-28,0.00
+4,"Müller, Hans","hans.m@example.de","editor",true,2026-03-19,98.75
+5,"Priya Nair","priya@example.co","viewer",true,2026-04-07,15.25
+6,"Jane Doe","doe@example.mail","visitor",true,2026-05-07,25.08
+7,"Dyole O'Brown","emale@something.gmail","user",false,2026-04-07,412.00
+8,"García, Sofía","sofia.garcia@example.es","editor",true,2026-06-11,780.30
+9,"Kim, Jae-won","jaewon.kim@example.kr","viewer",true,2026-02-27,5.00
+10,"Ivan Petrov","ivan.petrov@example.ru","admin",false,2025-12-05,2200.00
+11,"Fatima Al-Sayed","fatima.alsayed@example.ae","viewer",true,2026-07-02,12.40
+12,"Yuki Tanaka","yuki.tanaka@example.jp","editor",true,2026-03-08,560.00
+13,"Anna Kowalska","anna.kowalska@example.pl","user",true,2026-01-30,33.33
+14,"José Martínez","jose.martinez@example.mx","viewer",false,2025-10-14,0.00
+15,"Aisha Bello","aisha.bello@example.ng","editor",true,2026-04-22,145.90
+16,"Lars, Andersson","lars.andersson@example.se","viewer",true,2026-06-19,78.00
+17,"Nguyen, Thi Lan","lan.nguyen@example.vn","user",true,2026-02-14,410.25
+18,"Chloé Dubois","chloe.dubois@example.fr","editor",true,2026-05-30,612.80
+19,"Marco Rossi","marco.rossi@example.it","admin",false,2025-09-09,3400.00
+20,"Olga Ivanova","olga.ivanova@example.bg","viewer",true,2026-08-01,9.99
+21,"Kwame Mensah","kwame.mensah@example.gh","user",true,2026-03-21,0.00
+22,"Ravi Patel","ravi.patel@example.in","editor",false,2026-01-05,890.00
+23,"Elena Papadopoulou","elena.p@example.gr","viewer",true,2026-07-17,22.50
+24,"Tom O'Neil","tom.oneil@example.ie","user",true,2026-04-03,180.00
+25,"Sara Lindqvist","sara.lindqvist@example.no","editor",true,2026-06-08,990.45
+26,"Ahmed Hassan","ahmed.hassan@example.eg","viewer",false,2025-12-30,0.00
+27,"Bianca Souza","bianca.souza@example.br","user",true,2026-02-18,54.10
+28,"Peter Novak","peter.novak@example.cz","editor",true,2026-05-12,333.00
+29,"Mei Lin, Wang","meilin.wang@example.tw","viewer",true,2026-08-24,7.75
+30,"David Cohen","david.cohen@example.il","admin",true,2026-01-27,5000.00

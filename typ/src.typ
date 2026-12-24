@@ -116,6 +116,11 @@
   return plugin.transition(plugin_state._internal_static_query_exec, query_or_bytes)
 }
 
+
+#let static_load_csv(plugin_state, csv_bytes) = {
+  return plugin.transition(plugin_state._internal_load_csv, csv_bytes)
+}
+
 #let finalize(plugin_state) = {
   return plugin.transition(plugin_state._internal_finalize)
 }

@@ -6,7 +6,7 @@ import "core:mem"
 
 Connection :: rawptr
 Backup :: rawptr
-Statement :: rawptr
+Stmt :: rawptr
 Blob :: rawptr
 
 
@@ -23,78 +23,133 @@ SQLITE_MODE :: enum {
 }
 
 
-Destructor_Behavior :: enum (int) {
-    Static    = 0,
-    Transient = -1,
-}
-
-Destructor :: struct #raw_union {
-    callback: proc(it: rawptr),
-    behaviour: Destructor_Behavior,
-}
-
-
 // TODO(SKO): If result type is changed into enum, separate them by its category of return enum type
+SQLITE3_Destructor :: proc "c" (p: rawptr)
+
+
+// @(default_calling_convention = "c")
+// foreign sqlite3 {
+//     // ---- library ----
+//     sqlite3_initialize :: proc() -> Result_Code ---
+//     sqlite3_libversion :: proc() -> cstring ---
+//     sqlite3_vfs_register :: proc(vfs: ^sqlite3_vfs, make_default: i32) -> Result_Code ---
+//     sqlite3_free :: proc(ptr: rawptr) ---
+
+//     // ---- connection ----
+//     sqlite3_errmsg :: proc(db: ^Connection) -> cstring ---
+//     sqlite3_errstr :: proc(rc: Result_Code) -> cstring ---
+
+
+//     sqlite3_open_v2 :: proc "c" (filename: cstring, db: ^^Connection, flags: i32, z_vfs: cstring) -> Result_Code ---
+//     sqlite3_close :: proc "c" (db: ^Connection) -> Result_Code ---
+//     sqlite3_close_v2 :: proc "c" (db: ^Connection) -> Result_Code ---
+//     sqlite3_prepare :: proc "c" (db: ^Connection, sql: cstring, n_bytes: i32, statement: ^^Statement, tail: ^^cstring) -> Result_Code ---
+//     sqlite3_prepare_v2 :: proc "c" (db: ^Connection, sql: cstring, n_bytes: i32, statement: ^^Statement, tail: ^^cstring) -> Result_Code ---
+//     sqlite3_step :: proc "c" (statement: ^Statement) -> Result_Code ---
+//     sqlite3_finalize :: proc "c" (statememt: ^Statement) -> Result_Code ---
+
+
+//     sqlite3_db_readonly :: proc(db: rawptr, zDbName: cstring) -> i32 ---
+//     sqlite3_db_name :: proc(db: rawptr, N: i32) -> cstring ---
+//     sqlite3_db_status :: proc(db: rawptr, op: i32, pCur: ^i32, pHiwtr: ^i32, resetFlg: i32) -> i32 ---
+//     sqlite3_db_filename :: proc(db: rawptr, zDbName: cstring) -> cstring ---
+//     sqlite3_table_column_metadata :: proc(db: rawptr, zDbName: cstring, zTableName: cstring, zColumnName: cstring, pzDataType: ^cstring, pzCollSeq: ^cstring, pNotNull: ^i32, pPrimaryKey: ^i32, pAutoinc: ^i32) -> i32 ---
+
+//     // Transaction state of a schema (0=idle, 1=read txn, 2=write txn)
+//     sqlite3_txn_state :: proc(db: rawptr, zSchema: cstring) -> i32 ---
+
+
+//     // ---- one-shot execution ----
+//     sqlite3_exec :: proc "c" (db: ^Connection, sql: cstring, cb: proc "c" (ctx: rawptr, argc: i32, argv: [^]cstring, col_names: [^]cstring) -> i32, ctx: rawptr, err: ^cstring) -> Result_Code ---
+
+//     // ---- statement lifecycle ----
+
+//     // ---- result schema ----
+
+//     sqlite3_column_type :: proc "c" (statement: ^Statement, col_idx: i32) -> SQLITE_DTYPE ---
+//     sqlite3_column_count :: proc "c" (statement: ^Statement) -> i32 ---
+//     sqlite3_column_name :: proc "c" (statement: ^Statement, col_idx: i32) -> cstring ---
+
+//     sqlite3_column_decltype :: proc(stmt: rawptr, col: i32) -> cstring ---
+//     sqlite3_column_database_name :: proc(stmt: rawptr, col: i32) -> cstring ---
+//     sqlite3_column_table_name :: proc(stmt: rawptr, col: i32) -> cstring ---
+//     sqlite3_column_origin_name :: proc(stmt: rawptr, col: i32) -> cstring ---
+
+//     // ---- result values ----
+
+//     @(require_results)
+//     sqlite3_column_text :: proc "c" (statement: ^Statement, col_idx: i32) -> cstring ---
+//     sqlite3_column_blob :: proc "c" (statement: ^Statement, col_idx: i32) -> rawptr ---
+//     sqlite3_column_double :: proc "c" (statement: ^Statement, col_idx: i32) -> f64 ---
+//     sqlite3_column_int :: proc "c" (statement: ^Statement, col_idx: i32) -> i32 ---
+//     sqlite3_column_int64 :: proc "c" (statement: ^Statement, col_idx: i32) -> i64 ---
+//     sqlite3_column_bytes :: proc "c" (statement: ^Statement, col_idx: i32) -> i32 ---
+
+//     // ---- in-memory mount ----
+//     sqlite3_deserialize :: proc(db: rawptr, zSchema: cstring, pData: ^byte, szDb: i64, szBuf: i64, mFlags: u32) -> i32 ---
+
+
+//     // ---- bindings ----
+//     sqlite3_bind_blob :: proc(statement: ^Statement, i: i32, data: rawptr, n: i32, destructor: sqlite3_destructor_type) -> Result_Code ---
+//     sqlite3_bind_double :: proc(statement: ^Statement, i: i32, v: f64) -> Result_Code ---
+//     sqlite3_bind_int :: proc(statement: ^Statement, i: i32, v: i32) -> Result_Code ---
+//     sqlite3_bind_int64 :: proc(statement: ^Statement, i: i32, v: i64) -> Result_Code ---
+//     sqlite3_bind_null :: proc(statement: ^Statement, i: i32) -> Result_Code ---
+//     sqlite3_bind_text :: proc(statement: ^Statement, i: i32, text: cstring, n: i32, destructor: sqlite3_destructor_type) -> Result_Code ---
+
+
+//     sqlite3_reset :: proc(stmt: rawptr) -> Result_Code ---
+//     sqlite3_clear_bindings :: proc(stmt: rawptr) -> Result_Code ---
+// }
+
+
 @(default_calling_convention = "c")
 foreign sqlite3 {
-    // ---- library ----
     sqlite3_initialize :: proc() -> Result_Code ---
     sqlite3_libversion :: proc() -> cstring ---
     sqlite3_vfs_register :: proc(vfs: ^sqlite3_vfs, make_default: i32) -> Result_Code ---
     sqlite3_free :: proc(ptr: rawptr) ---
 
-    // ---- connection ----
+    sqlite3_open_v2 :: proc(filename: cstring, db: ^^Connection, flags: i32, z_vfs: cstring) -> Result_Code ---
+    sqlite3_close :: proc(db: ^Connection) -> Result_Code ---
+    sqlite3_close_v2 :: proc(db: ^Connection) -> Result_Code ---
     sqlite3_errmsg :: proc(db: ^Connection) -> cstring ---
     sqlite3_errstr :: proc(rc: Result_Code) -> cstring ---
 
+    sqlite3_prepare_v2 :: proc(db: ^Connection, sql: cstring, n_bytes: i32, stmt: ^^Stmt, tail: ^^cstring) -> Result_Code ---
+    sqlite3_step :: proc(stmt: ^Stmt) -> Result_Code ---
+    sqlite3_finalize :: proc(stmt: ^Stmt) -> Result_Code ---
+    sqlite3_reset :: proc(stmt: ^Stmt) -> Result_Code ---
+    sqlite3_clear_bindings :: proc(stmt: ^Stmt) -> Result_Code ---
 
-    sqlite3_open_v2 :: proc "c" (filename: cstring, db: ^^Connection, flags: i32, z_vfs: cstring) -> Result_Code ---
-    sqlite3_close :: proc "c" (db: ^Connection) -> Result_Code ---
-    sqlite3_close_v2 :: proc "c" (db: ^Connection) -> Result_Code ---
-    sqlite3_prepare :: proc "c" (db: ^Connection, sql: cstring, n_bytes: i32, statement: ^^Statement, tail: ^^cstring) -> Result_Code ---
-    sqlite3_prepare_v2 :: proc "c" (db: ^Connection, sql: cstring, n_bytes: i32, statement: ^^Statement, tail: ^^cstring) -> Result_Code ---
-    sqlite3_step :: proc "c" (statement: ^Statement) -> Result_Code ---
-    sqlite3_finalize :: proc "c" (statememt: ^Statement) -> Result_Code ---
+    sqlite3_exec :: proc(db: ^Connection, sql: cstring, cb: proc "c" (ctx: rawptr, argc: i32, argv: [^]cstring, col_names: [^]cstring) -> i32, ctx: rawptr, err: ^cstring) -> Result_Code ---
 
+    sqlite3_column_count :: proc(stmt: ^Stmt) -> i32 ---
+    sqlite3_column_name :: proc(stmt: ^Stmt, col_idx: i32) -> cstring ---
+    sqlite3_column_decltype :: proc(stmt: ^Stmt, col_idx: i32) -> cstring ---
 
-    sqlite3_db_readonly :: proc(db: rawptr, zDbName: cstring) -> i32 ---
-    sqlite3_db_name :: proc(db: rawptr, N: i32) -> cstring ---
-    sqlite3_db_status :: proc(db: rawptr, op: i32, pCur: ^i32, pHiwtr: ^i32, resetFlg: i32) -> i32 ---
-    sqlite3_db_filename :: proc(db: rawptr, zDbName: cstring) -> cstring ---
-    sqlite3_table_column_metadata :: proc(db: rawptr, zDbName: cstring, zTableName: cstring, zColumnName: cstring, pzDataType: ^cstring, pzCollSeq: ^cstring, pNotNull: ^i32, pPrimaryKey: ^i32, pAutoinc: ^i32) -> i32 ---
+    sqlite3_column_type :: proc(stmt: ^Stmt, col_idx: i32) -> SQLITE_DTYPE ---
+    sqlite3_column_text :: proc(stmt: ^Stmt, col_idx: i32) -> cstring ---
+    sqlite3_column_blob :: proc(stmt: ^Stmt, col_idx: i32) -> rawptr ---
+    sqlite3_column_double :: proc(stmt: ^Stmt, col_idx: i32) -> f64 ---
+    sqlite3_column_int :: proc(stmt: ^Stmt, col_idx: i32) -> i32 ---
+    sqlite3_column_int64 :: proc(stmt: ^Stmt, col_idx: i32) -> i64 ---
+    sqlite3_column_bytes :: proc(stmt: ^Stmt, col_idx: i32) -> i32 ---
 
-    // Transaction state of a schema (0=idle, 1=read txn, 2=write txn)
-    sqlite3_txn_state :: proc(db: rawptr, zSchema: cstring) -> i32 ---
+    sqlite3_deserialize :: proc(db: ^Connection, zSchema: cstring, pData: ^byte, szDb: i64, szBuf: i64, mFlags: u32) -> Result_Code ---
 
+    sqlite3_bind_blob :: proc(stmt: ^Stmt, i: i32, data: rawptr, n: i32, destructor: SQLITE3_Destructor) -> Result_Code ---
+    sqlite3_bind_double :: proc(stmt: ^Stmt, i: i32, v: f64) -> Result_Code ---
+    sqlite3_bind_int :: proc(stmt: ^Stmt, i: i32, v: i32) -> Result_Code ---
+    sqlite3_bind_int64 :: proc(stmt: ^Stmt, i: i32, v: i64) -> Result_Code ---
+    sqlite3_bind_null :: proc(stmt: ^Stmt, i: i32) -> Result_Code ---
+    sqlite3_bind_text :: proc(stmt: ^Stmt, i: i32, text: cstring, n: i32, destructor: SQLITE3_Destructor) -> Result_Code ---
 
-    // ---- one-shot execution ----
-    sqlite3_exec :: proc "c" (db: ^Connection, sql: cstring, cb: proc "c" (ctx: rawptr, argc: i32, argv: [^]cstring, col_names: [^]cstring) -> i32, ctx: rawptr, err: ^cstring) -> Result_Code ---
-
-    // ---- statement lifecycle ----
-
-    // ---- result schema ----
-
-    sqlite3_column_type :: proc "c" (statement: ^Statement, col_idx: i32) -> SQLITE_DTYPE ---
-    sqlite3_column_count :: proc "c" (statement: ^Statement) -> i32 ---
-    sqlite3_column_name :: proc "c" (statement: ^Statement, col_idx: i32) -> cstring ---
-
-    sqlite3_column_decltype :: proc(stmt: rawptr, col: i32) -> cstring ---
-    sqlite3_column_database_name :: proc(stmt: rawptr, col: i32) -> cstring ---
-    sqlite3_column_table_name :: proc(stmt: rawptr, col: i32) -> cstring ---
-    sqlite3_column_origin_name :: proc(stmt: rawptr, col: i32) -> cstring ---
-
-    // ---- result values ----
-
-    @(require_results)
-    sqlite3_column_text :: proc "c" (statement: ^Statement, col_idx: i32) -> cstring ---
-    sqlite3_column_blob :: proc "c" (statement: ^Statement, col_idx: i32) -> rawptr ---
-    sqlite3_column_double :: proc "c" (statement: ^Statement, col_idx: i32) -> f64 ---
-    sqlite3_column_int :: proc "c" (statement: ^Statement, col_idx: i32) -> i32 ---
-    sqlite3_column_int64 :: proc "c" (statement: ^Statement, col_idx: i32) -> i64 ---
-    sqlite3_column_bytes :: proc "c" (statement: ^Statement, col_idx: i32) -> i32 ---
-
-    // ---- in-memory mount ----
-    sqlite3_deserialize :: proc(db: rawptr, zSchema: cstring, pData: ^byte, szDb: i64, szBuf: i64, mFlags: u32) -> i32 ---
+    sqlite3_db_readonly :: proc(db: ^Connection, zDbName: cstring) -> i32 ---
+    sqlite3_db_name :: proc(db: ^Connection, N: i32) -> cstring ---
+    sqlite3_db_filename :: proc(db: ^Connection, zDbName: cstring) -> cstring ---
+    sqlite3_txn_state :: proc(db: ^Connection, zSchema: cstring) -> i32 ---
+    sqlite3_table_column_metadata :: proc(db: ^Connection, zDbName: cstring, zTableName: cstring, zColumnName: cstring, pzDataType: ^cstring, pzCollSeq: ^cstring, pNotNull: ^i32, pPrimaryKey: ^i32, pAutoinc: ^i32) -> Result_Code ---
 }
 
 
@@ -263,7 +318,7 @@ SQLITE_DTYPE :: enum i32 {
 
 @(export)
 sqlite3_os_init :: proc "contextless" () -> Result_Code {
-    mem_vfs = sqlite3_vfs{
+    mem_vfs = sqlite3_vfs {
         iVersion      = 1,
         szOsFile      = i32(size_of(MemFile)),
         mxPathname    = 256,
@@ -299,7 +354,7 @@ init_sqlite :: proc "contextless" () -> (result: bool) {
 }
 
 
-create_emtpty_database :: proc "contextless" () -> (db: ^rawptr, result: bool) {
+create_empty_database :: proc "contextless" () -> (db: ^rawptr, result: bool) {
     if sqlite_db_mode != .VOID { return }
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_backing_buffer[:]
@@ -309,7 +364,6 @@ create_emtpty_database :: proc "contextless" () -> (db: ^rawptr, result: bool) {
     if rc != .Ok {
         trace_appendf("%v panic!\n%v", #procedure, sqlite3_errstr(rc))
         if db != nil { _ = sqlite3_close(db) }
-
         return
     }
     return db, true
@@ -328,9 +382,9 @@ load_database :: proc "contextless" (data: []byte) -> (result: bool) {
 open_database_static :: proc "contextless" () -> (db: ^rawptr, result: bool) {
     if !init_sqlite() { return }
     sqlite_mem_state.data = sqlite_db_backing_buffer[:]
-    if sqlite_mem_state.size == 0 || sqlite_mem_state.cap == 0 {
-        trace_appendf("Mem state size error:%v\n", #procedure)
-    }
+    // if sqlite_mem_state.size == 0 || sqlite_mem_state.cap == 0 {
+    //     trace_appendf("Mem state size error:%v\n", #procedure)
+    // }
     rc := sqlite3_open_v2("memory.db", &db, SQLITE_OPEN_READONLY, "mem_vfs")
     if rc != .Ok {
         trace_appendf("%v panic!\n%v\n", #procedure, sqlite3_errstr(rc))

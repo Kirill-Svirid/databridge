@@ -89,7 +89,7 @@ query_sqlite_into_buffer :: proc(sqlite_db: ^rawptr, sql: cstring, buffer: []byt
         return {}, 0, false
     }
 
-    stmt: ^Statement
+    stmt: ^Stmt
     metadata: Metadata
     context.allocator = mem.arena_allocator(&arena)
     trace_appendf("prep db=%v ro=%v\n", sqlite_db, sqlite3_db_readonly(sqlite_db, "main"))
@@ -367,11 +367,17 @@ _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i3
 
     ok: bool
     if sqlite_db == nil {
-        sqlite_db, ok = create_emtpty_database()
+        sqlite_db, ok = create_empty_database()
         trace_appendf("db created\n")
     }
+    rc := sqlite3_open_v2("", &sqlite_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "mem_vfs")
+    if rc != .Ok {
+        trace_appendf("%v panic!\n%v", #procedure, sqlite3_errstr(rc))
+        if sqlite_db != nil { _ = sqlite3_close(sqlite_db) }
+        return 1
+    }
 
-    rc := sqlite3_exec(sqlite_db, exec_query_c, nil, nil, &cstr_err)
+    rc = sqlite3_exec(sqlite_db, exec_query_c, nil, nil, &cstr_err)
     if rc != .Ok {
         trace_appendf("%v %v\n", sqlite3_errstr(rc), sqlite3_errmsg(sqlite_db))
         return 1
@@ -394,5 +400,6 @@ _internal_finalize :: proc "contextless" () -> (result: i32) {
     }
     return
 }
+
 
 main :: proc() {  }
