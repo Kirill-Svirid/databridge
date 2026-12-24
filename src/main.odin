@@ -63,7 +63,7 @@ arena_buf: [4 * mem.Megabyte]byte
 temp_buf: [0.5 * mem.Megabyte]byte
 
 
-query_sqlite_into_buffer :: proc(sqlite_db: rawptr, sql: cstring, buffer: []byte, max_rows: i32) -> (ok: bool) {
+query_sqlite_into_buffer :: proc(sqlite_db: ^rawptr, sql: cstring, buffer: []byte, max_rows: i32) -> (ok: bool) {
 
     Metadata :: struct {
         row_count: int,
@@ -89,12 +89,12 @@ query_sqlite_into_buffer :: proc(sqlite_db: rawptr, sql: cstring, buffer: []byte
         return {}, 0, false
     }
 
-    stmt: rawptr
+    stmt: ^Statement
     metadata: Metadata
     context.allocator = mem.arena_allocator(&arena)
     trace_appendf("prep db=%v ro=%v\n", sqlite_db, sqlite3_db_readonly(sqlite_db, "main"))
 
-    if rc := sqlite3_prepare_v2(sqlite_db, sql, -1, &stmt, nil); rc != SQLITE_OK {
+    if rc := sqlite3_prepare_v2(sqlite_db, sql, -1, &stmt, nil); rc != .Ok {
         trace_appendf("%v\n%v\n%v\n", sqlite3_errstr(rc), sqlite3_errmsg(sqlite_db), #procedure)
         return
     }
@@ -139,7 +139,7 @@ query_sqlite_into_buffer :: proc(sqlite_db: rawptr, sql: cstring, buffer: []byte
     for {
         step_rc := sqlite3_step(stmt)
         trace_appendf("Step value %v: in %v", step_rc, #procedure)
-        if step_rc != SQLITE_ROW do break
+        if step_rc != .Row do break
         for j: i32 = 0; j < column_count; j += 1 {
             section_value: SQLITE_VALUE
             switch value_type := sqlite3_column_type(stmt, j); value_type {
@@ -328,9 +328,9 @@ _internal_dynamic_query_select :: proc "contextless" (db_len, query_len, max_row
     context.temp_allocator = mem.arena_allocator(&temp_arena)
 
 
-    sqlite_db: rawptr
+    sqlite_db: ^rawptr
     rc := sqlite3_open_v2("memory.db", &sqlite_db, SQLITE_OPEN_READONLY, "mem_vfs")
-    if rc != SQLITE_OK {
+    if rc != .Ok {
         trace_appendf("%v panic!\n%v\n", #procedure, sqlite3_errstr(rc))
         if sqlite_db != nil { _ = sqlite3_close(sqlite_db) }
         return 1
@@ -372,7 +372,7 @@ _internal_static_query_exec :: proc "contextless" (exec_query_arglen: i32) -> i3
     }
 
     rc := sqlite3_exec(sqlite_db, exec_query_c, nil, nil, &cstr_err)
-    if rc != SQLITE_OK {
+    if rc != .Ok {
         trace_appendf("%v %v\n", sqlite3_errstr(rc), sqlite3_errmsg(sqlite_db))
         return 1
     }
